@@ -1,0 +1,235 @@
+// Package explain holds one short entry per result ID: what the check means
+// and what to change. The catalog idea (stable IDs plus per-stack guidance) is
+// borrowed from KEMtrail (Nextron-Labs, Apache-2.0); the text is original.
+package explain
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Entry describes one check ID.
+type Entry struct {
+	ID    string
+	Why   string
+	Fix   string
+	Notes string // limits and caveats, including anything unverified
+}
+
+const nginxFix = `nginx (must be linked against OpenSSL >= 3.5):
+    ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1;
+Go server (hybrid is the default since Go 1.24; to pin it):
+    tls.Config{CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519}}
+OpenSSL 3.5+ library default already offers X25519MLKEM768 first; to set it
+explicitly use the group list "X25519MLKEM768:X25519:prime256v1".
+After the change re-run: pqprobe tls <host>`
+
+// nsaSource states what the NSA-list checks rest on, and how much of it was read.
+const nsaSource = "Source: the NSA advisory 'Immediate Actions to Push Toward Post-Quantum' (NSA press release of 2026-12-02), listed in the PDF excerpts as PP-26-4956, version 1.0, December 2026; neither the press release nor the Cloud Security Alliance research note gives that identifier. " +
+	"The PDF could not be retrieved when this was written (a site error, then unreadable bytes), so only search-engine excerpts of it were read; the rest of the document was not. " +
+	"The excerpts show an inventory action that asks operators to record the algorithms used for key establishment, signatures and certificates and to check for any not approved in CNSA 2.0 or 1.0, with elliptic curves other than P-384 or P-521 and EdDSA among the examples, " +
+	"and a TLS 1.3 action that mentions ML-KEM-1024 and says to leave no non-PQC defaults in place. The advisory is addressed to owners, operators and vendors of National Security Systems. Neither the excerpts nor the press release give a technical basis for the list."
+
+const sshFix = `sshd_config (OpenSSH 9.0+ has sntrup761x25519, 10.0+ has mlkem768x25519):
+    KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256
+Check what your build supports first: ssh -Q kex
+Reload sshd, then re-run: pqprobe ssh <host>`
+
+var catalog = []Entry{
+	{ID: "TLS-13", Why: "Hybrid key exchange exists only in TLS 1.3. A server that tops out at TLS 1.2 cannot give any client a PQ key exchange.",
+		Fix: "Enable TLS 1.3 (nginx: ssl_protocols TLSv1.2 TLSv1.3; Go: default; Apache: SSLProtocol -all +TLSv1.2 +TLSv1.3)."},
+	{ID: "TLS-KEX-X25519MLKEM768", Why: "X25519MLKEM768 is the hybrid group browsers, Go >= 1.24 and OpenSSL >= 3.5 offer by default. Recorded traffic that used it stays confidential if either X25519 or ML-KEM-768 holds.",
+		Fix: nginxFix, Notes: "Probed with a ClientHello that offers only this group. A rejection counts only when the server answered with an explicit TLS alert; timeouts and resets are reported as unknown."},
+	{ID: "TLS-KEX-SECP256R1MLKEM768", Why: "Optional hybrid (P-256 + ML-KEM-768). Rejection is informational: clients overwhelmingly use X25519MLKEM768.",
+		Fix: "Only if you have clients that require it; same server options as X25519MLKEM768."},
+	{ID: "TLS-KEX-SECP384R1MLKEM1024", Why: "Optional hybrid (P-384 + ML-KEM-1024), the combination whose parts both stay inside the NSA 2026-12-02 inventory guidance. Few stacks implement it yet.",
+		Fix: "Enable it where your TLS library supports it, after X25519MLKEM768 so browsers keep working.", Notes: "Rejection is informational by default and a warning only under --policy cnsa."},
+	{ID: "TLS-KEX-NEGOTIATED", Why: "What a default Go client (hybrid first, X25519 second) actually ends up with. 'Accepted' in isolation does not mean 'preferred': a server that ranks classical groups first hands most clients classical key exchange.",
+		Fix:   "Put X25519MLKEM768 before X25519 in the server's group preference. " + nginxFix,
+		Notes: "A Go client sends one key share, so server-side preference between two shares cannot be simulated; this check shows what that client gets."},
+	{ID: "TLS-NSA-LIST", Why: "Advisory check. The NSA advisory of 2026-12-02 tells operators to inventory curves other than P-384/P-521. Passes when SecP384r1MLKEM1024 is accepted, otherwise informational.",
+		Fix: "Enable SecP384r1MLKEM1024 where available.", Notes: nsaSource + " Advisory results never change the posture unless --policy cnsa is set."},
+	{ID: "TLS-CERT", Why: "Certificate key inventory. 256-bit-curve and EdDSA keys are listed in the same advisory; TLS signatures are not attackable retroactively, so this is about migration lead time, not harvest-now-decrypt-later.",
+		Fix: "Request an ECDSA P-384 (or RSA 3072+) certificate. With ACME the key type of the CSR decides."},
+	{ID: "TLS-CHAIN-P256-CA", Why: "Chrome's blog of 2026-12-03 states an intent to distrust ECDSA P-256 CA keys from 2027-03-15; whether this covers roots, intermediates or both was not specified.",
+		Fix: "Ask the CA for a chain with P-384 intermediates, or follow their announced migration.", Notes: "Date and scope are an announced intent, not a shipped change."},
+	{ID: "TLS-12-ACCEPTED", Why: "TLS 1.2 has no standardized PQ key exchange, so legacy clients that only speak it get classical key exchange. TLS 1.3 clients are protected from being downgraded to it.",
+		Fix: "Drop TLS 1.2 only when you know no client needs it; otherwise leave it and make sure TLS-12-RSA-KEX passes."},
+	{ID: "TLS-12-RSA-KEX", Why: "Static RSA key exchange encrypts the session key to the server's long-term RSA key. Anyone who records the traffic and later recovers that key (or breaks RSA) decrypts every session, with no PQ protection at all.",
+		Fix:   "Remove TLS_RSA_* suites. nginx/OpenSSL: ssl_ciphers 'ECDHE+AESGCM:ECDHE+CHACHA20'; Go: tls.Config.CipherSuites with ECDHE suites only (Go 1.22+ no longer enables RSA key exchange by default).",
+		Notes: "Probed with Go's TLS_RSA_* suites. A timeout is reported as unknown, never as absent."},
+	{ID: "TLS-MODE", Why: "How the server treats clients with and without PQ support. hybrid-preferred: a hybrid group is accepted, a default client gets it, classical clients are still served. hybrid-required: a hybrid group is accepted and clients that offer only classical groups are refused. pure-pq-required: only pure ML-KEM groups work and classical-only clients are refused. classical-preferred: a PQ group works but a default client is given a classical one. classical-only: no PQ group is accepted. unknown: the probes were inconclusive.",
+		Fix:   "Informational. hybrid-preferred is the usual target today; hybrid-required fits closed environments where every client is known to offer a hybrid group; for classical-preferred fix the group preference (TLS-GROUP-PREF).",
+		Notes: "The fallback behind hybrid-required and pure-pq-required is concluded from an alert, and only after a client that offers X25519, P-256, P-384 and P-521 is refused too (an X25519-only client is also refused by a server that merely lacks X25519). A refusal can be produced by a TLS-intercepting network, so a failing control endpoint resets these modes to unknown."},
+	{ID: "TLS-REQUIRE", Why: "Gate for pipelines: pqprobe exits 2 when the server's mode does not satisfy --require and 3 when the mode could not be determined. hybrid: a hybrid group is accepted and a default client uses it (hybrid-preferred or hybrid-required). pq-only: post-quantum key exchange with no classical fallback (hybrid-required or pure-pq-required).",
+		Fix:   "Change the server's group configuration until the mode matches, or relax the requirement. pq-only locks out every client without PQ support: check the client population first.",
+		Notes: "Applies to TLS targets only. An undetermined mode is reported as unknown, never as a pass."},
+	{ID: "TLS-STARTTLS", Why: "Mail, FTP and PostgreSQL servers start in plaintext and move to TLS in-band (SMTP and IMAP STARTTLS, POP3 STLS, FTP AUTH TLS, the PostgreSQL SSLRequest). pqprobe runs that dialogue on every probe connection and then the usual TLS probes. Fail: the server's own reply showed that no upgrade is possible, so the port carries the protocol in plaintext and no key exchange, post-quantum or not, protects it. Pass: the upgrade worked. Unknown: it did not complete (a temporary refusal, a timeout, a reset, a reply that was not understood).",
+		Fix:   "Enable the server's TLS support and advertise it (Postfix: smtpd_tls_security_level = may with a certificate; Exim: tls_certificate and tls_advertise_hosts; Dovecot: ssl = yes; vsftpd: ssl_enable=YES; ProFTPD: TLSEngine on; PostgreSQL: ssl = on), or serve the implicit-TLS port instead (465, 993, 995, 990).",
+		Notes: "STARTTLS can be stripped by anyone on the path: an active attacker removes the capability or breaks the upgrade, and an opportunistic client then carries on in plaintext. A post-quantum key exchange only matters once the client refuses to continue without TLS (MTA-STS or DANE between mail servers, a require-TLS setting in clients). The dialogue stops at the upgrade: no login, no mail and no query is sent. Every probe opens its own connection, so --per-target defaults to 2 on these ports; raise --timeout or set --helo for a slow or picky greeter. A refusal is concluded only from the server's own reply, never from a timeout or a dropped connection, and a failing control endpoint resets it to unknown."},
+	{ID: "TLS-GROUP-PREF", Why: "Who decides the group when a client offers both X25519MLKEM768 and X25519 with a key share for each. A server that ranks the hybrid first gives it to every client that offers it; a server that follows the client's order gives it only to clients that list it first (browsers do); a server that ranks X25519 above the hybrid keeps every client classical. The check sends the two hellos in opposite order and compares the chosen groups.",
+		Fix:   "Put the hybrid group before X25519 in the server's group preference. " + nginxFix,
+		Notes: "Runs only when a hybrid group was accepted, and compares the first accepted hybrid in the order X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024. Unlike TLS-KEX-NEGOTIATED the hello carries a share for both groups, so the server's own ranking shows."},
+	{ID: "TLS-HRR", Why: "A client that lists the hybrid group but sends only an X25519 share can still reach the hybrid if the server answers with a HelloRetryRequest naming it. A server that simply uses the X25519 share keeps that client classical. Pass means the HelloRetryRequest was sent and the retried handshake completed.",
+		Fix:   "Nothing to do on Pass or Info. On Warn, compare the server with openssl s_server -groups X25519MLKEM768:X25519 and update the TLS stack or the proxy in front of it.",
+		Notes: "Runs only when a hybrid group was accepted. The retried ClientHello follows RFC 8446 (transcript hash replaced by a message_hash entry) and the server Finished is verified, so Pass proves the retried key exchange."},
+	{ID: "TLS-HRR-FORCED", Why: "A client that lists only the hybrid group and sends no key share can only proceed through a HelloRetryRequest. A server that refuses it, although it accepts the group when a share is sent, cannot serve clients that do not pre-send a hybrid share.",
+		Fix:   "Enable HelloRetryRequest handling in the server or in the proxy in front of it, or update the TLS stack.",
+		Notes: "Thorough profile only. A refusal counts only because the same server completed a hybrid handshake; timeouts and resets are unknown."},
+	{ID: "TLS-PURE-MLKEM768", Why: "Pure ML-KEM-768 (group 0x0201) has no classical component, so its security rests on ML-KEM alone. Hybrid groups are the deployed choice; refusing the pure group is informational. Acceptance counts as post-quantum key exchange and can make the mode pure-pq-required.",
+		Fix:   "Optional: add MLKEM768 to the server's group list where the TLS library supports it (the tool's own tests ran against an OpenSSL server started with openssl s_server -groups MLKEM768).",
+		Notes: "The server Finished is verified, so Pass proves both sides derived the same secret."},
+	{ID: "TLS-PURE-MLKEM1024", Why: "Pure ML-KEM-1024 (group 0x0202), the highest ML-KEM parameter set. Same reading as TLS-PURE-MLKEM768.",
+		Fix:   "Optional: add MLKEM1024 to the server's group list where the TLS library supports it.",
+		Notes: "Thorough profile only. Does not count as the SecP384r1MLKEM1024 hybrid for TLS-NSA-LIST."},
+	{ID: "TLS-PURE-MLKEM512", Why: "Pure ML-KEM-512 (group 0x0200), the smallest ML-KEM parameter set (NIST security category 1) and the one with the lowest margin of the three. Same reading as TLS-PURE-MLKEM768. Acceptance counts as post-quantum key exchange.",
+		Fix:   "Optional: nothing is required. Keep X25519MLKEM768 (and SecP384r1MLKEM1024 where a policy asks for it) for the clients that matter and enable MLKEM512 only on purpose.",
+		Notes: "Thorough profile only. Go has no ML-KEM-512, so pqprobe sends an encapsulation key that passes the FIPS 203 input checks (length and coefficient range) but has no private key behind it, and stops at the ServerHello. Pass means the server selected the group and sent a 768-byte share (evidence server_key_share); it is not a completed handshake and the server Finished is not verified. A server that offers only this group never completes a handshake with pqprobe, so its refusals of the other groups cannot be attributed and its mode stays unknown. Checked against OpenSSL 4.1.0 (s_server -groups MLKEM512)."},
+	{ID: "TLS-KEX-KYBER-DRAFT", Why: "X25519Kyber768Draft00 (group 0x6399) is the pre-standard hybrid that browsers offered before X25519MLKEM768. It is obsolete and not compatible with the final ML-KEM. A server that still accepts it is not made weaker by that, but it points at an old TLS stack or configuration, and clients that only know the final groups never use it.",
+		Fix:   "Enable X25519MLKEM768 and take X25519Kyber768Draft00 out of the server's group list (OpenSSL: Groups = X25519MLKEM768:X25519; Go: leave tls.Config.CurvePreferences unset).",
+		Notes: "Thorough profile only; it never changes the posture or the mode. pqprobe sends an X25519 key and an ML-KEM-768 encapsulation key (the same encoding as a Kyber768 public key) with no private key behind them, and stops at the ServerHello. Info means the server selected the group and sent a 1120-byte share (evidence server_key_share). The share layout (X25519 first) follows draft-tls-westerbaan-xyber768d00; the tests check the sizes and that both halves are valid keys. Checked live on 2026-12-04: cloudflare.com and pq.cloudflareresearch.com selected the group and answered with a 1120-byte share. No handshake was completed with it, so the layout is confirmed only as far as the ServerHello."},
+	{ID: "TLS-MLDSA", Why: "Whether the server can authenticate with an ML-DSA certificate. The probe sends a ClientHello whose signature_algorithms lists only ML-DSA-44, -65 and -87. Almost every server refuses today because public CAs do not issue ML-DSA certificates yet, so a refusal is informational. Pass means the handshake completed and the server signed with an ML-DSA scheme; the detail says whether the CertificateVerify signature verified with the certificate's ML-DSA key (pqprobe built with Go 1.27 or later) or was not checked (older Go has no ML-DSA verifier). A signature that does not verify is a warning: a broken server, or something on the path.",
+		Fix:   "Nothing is required today. To test a post-quantum chain, a private CA can issue ML-DSA certificates (OpenSSL 3.5+ generates ML-DSA keys).",
+		Notes: "Thorough profile only. The schemes follow draft-ietf-tls-mldsa and may change before the RFC; servers built against an older draft would refuse the probe even if they support ML-DSA. The signature check was confirmed against OpenSSL 4.1.0 (ML-DSA-65, pure, empty context)."},
+	{ID: "TLS-LARGE-CH", Why: "A hybrid ClientHello is about 1.5 KB, more than twice a classical one, and often spans two TCP segments. Some load balancers, middleboxes and TLS-inspecting firewalls read only the first segment and drop or reset the connection, so hybrid key exchange fails for clients behind them although the server supports it. The check pads a classical ClientHello to 1900 bytes and compares it with the small classical control and with the hybrid probe, so only the size differs.",
+		Fix:   "Find the device that fails on large ClientHello messages (compare a capture from the client side with one on the server) and update or reconfigure it.",
+		Notes: "Runs in the thorough profile, and automatically when a hybrid probe got no answer while the classical control passed. The result describes the network path from where pqprobe runs; clients on another path can behave differently."},
+	{ID: "TLS-10-ACCEPTED", Why: "TLS 1.0 is deprecated (RFC 8996). It has no PQ key exchange, so a server that still accepts it serves old clients with classical key exchange and the cipher suites of that era.",
+		Fix:   "nginx: ssl_protocols TLSv1.2 TLSv1.3; Apache: SSLProtocol -all +TLSv1.2 +TLSv1.3; OpenSSL: MinProtocol = TLSv1.2.",
+		Notes: "Probed with a raw hello: a ServerHello at that version means accepted, a protocol_version or handshake_failure alert or a ServerHello at a higher version means refused, a timeout or reset is unknown. Warn when accepted, Pass when refused."},
+	{ID: "TLS-11-ACCEPTED", Why: "TLS 1.1 is deprecated (RFC 8996). Same reading as TLS-10-ACCEPTED.",
+		Fix:   "As TLS-10-ACCEPTED.",
+		Notes: "Warn when accepted, Pass when refused."},
+	{ID: "TLS-SSL3-ACCEPTED", Why: "SSL 3.0 is prohibited (RFC 7568) and broken by POODLE. A server that answers an SSL 3.0 hello is badly misconfigured.",
+		Fix:   "As TLS-10-ACCEPTED, and check that nothing in front of the server re-enables it.",
+		Notes: "Thorough profile only. Fail when accepted, Pass when refused."},
+	{ID: "TLS-CERT-CHAIN", Why: "Rates the weakest non-root certificate in the served chain, leaf and intermediates: a chain is only as post-quantum as its weakest link. Tiers: post-quantum (ML-DSA, SLH-DSA), interim (P-384, P-521, RSA 3072 and up), rsa-2048, non-cnsa-ecc (P-256, Ed25519, Ed448), weak (RSA under 2048 bits, SHA-1 or MD5 signature, DSA).",
+		Fix: "Ask the CA for P-384 (or RSA 3072+) intermediates and use a P-384 leaf key where the policy matters. Replace weak certificates now. No public CA issues ML-DSA certificates yet.",
+		Notes: "A root served in the chain is ignored: clients take trust anchors from their own store. The detail lists each certificate's key and the algorithm its issuer signed it with; the signature on the topmost certificate shows the family of the root's key even though the root is not sent. " +
+			"When every rated key is post-quantum but a certificate carries a classical signature from an unrated issuer (a classical root above post-quantum certificates), the result is info, not pass, and the report's auth is classical: the path still rests on a classical signature. " +
+			"Trust is checked with Go's verifier against this machine's system roots: a failure is reported as 'does NOT verify' with the error, plus a note when the server did not send the leaf's issuer (an incomplete chain, which browsers often repair by fetching the issuer and pqprobe does not). A private CA installed in the system store counts as trusted here. Where verification cannot run (an algorithm crypto/x509 does not verify, such as post-quantum or Ed448, or no system roots), the detail says nothing about trust and --score marks the chain 'trust not verified'. Signatures are not attackable retroactively, so this is migration lead time, not harvest-now-decrypt-later. Info with a Fix becomes a warning only under --policy cnsa."},
+	{ID: "TLS-CERT-LIFETIME", Why: "Compares the leaf's validity period with the CA/Browser Forum limit for publicly trusted certificates: 398 days before 2026-03-15, 200 days from 2026-03-15, 100 days from 2027-03-15 and 47 days from 2029-03-15. Automated renewal is the precondition for replacing certificates quickly when post-quantum certificates become available.",
+		Fix:   "Automate issuance and renewal (ACME).",
+		Notes: "Pass at 100 days or less; info above that while the lifetime is within the limit that applied when the certificate was issued. Over that limit it is a warning when the chain verifies against this machine's system roots, and informational otherwise. A chain that does not verify may be from a private CA (not bound by the schedule), may be incomplete as served, or may end at a root this machine lacks; pqprobe cannot tell these apart, so it does not apply the public limit. A private CA installed in the system store is treated as public. An expired chain is a failure."},
+	{ID: "SSH-KEX-PQ", Why: "The server lists a PQ hybrid key exchange (mlkem768x25519-sha256 or sntrup761x25519-sha512) in its KEXINIT.",
+		Fix: sshFix, Notes: "Read from the unauthenticated KEXINIT: it shows what is offered, not what works or what a given client negotiates. SSH-KEX-CONFIRMED tests that the exchange works; SSH-CLIENT-OUTCOMES shows what stock clients negotiate."},
+	{ID: "SSH-KEX-PQ-FIRST", Why: "Informational. SSH negotiates by the client's preference list (RFC 4253 section 7.1): the first algorithm in the client's list that the server also supports wins, whatever order the server lists. A classical method listed first on the server does not make clients choose it.",
+		Fix:   "No change is needed for correctness; see SSH-CLIENT-OUTCOMES for what clients negotiate.",
+		Notes: "Never changes the posture. Kept as an ID so existing CI matches keep working."},
+	{ID: "SSH-KEX-CONFIRMED", Why: "pqprobe opens a connection that offers only this hybrid method, sends the client init (ML-KEM public key plus the classical public key) and reads the server's reply. The server's host-key signature covers the exchange hash, which includes the shared secret, so a verified signature proves the server derived the same secret: the hybrid exchange works, it is not merely listed. The connection is dropped before NEWKEYS; nothing is authenticated. pass/completed_handshake: signature verified. pass/server_key_share: well-formed reply but a host-key type pqprobe cannot verify. warn: malformed reply or a signature that did not verify, meaning the server and pqprobe disagree on the exchange. fail/controlled_comparison: the server ended the exchange after the init while another exchange with it completed. unknown: a refusal with nothing to compare against, or a network fault. info: advertised but not runnable (sntrup761).",
+		Fix:   "Read the sshd log at LogLevel DEBUG for why the exchange ended and check Match blocks that set KexAlgorithms for your source address. Cross-check with a real client: ssh -vv -o KexAlgorithms=<method> <host>",
+		Notes: "Verifies ssh-ed25519, ecdsa-sha2-nistp256/384/521 and rsa-sha2-256/512 host keys, and with a Go 1.27 or later build the post-quantum ssh-mldsa44-ed25519 composite under both its 10.6 name and its 10.4/10.5 name ssh-mldsa44-ed25519@openssh.com (offered first; checked against an OpenSSH 10.5p1 host key). Certificates and SHA-1 ssh-rsa are not verified. Checked against OpenSSH 10.5p1 for mlkem768x25519-sha256 and mlkem768nistp256-sha256, with a curve25519-sha256 control. mlkem1024nistp384-sha384 is checked only against pqprobe's own test server written from RFC 10042: UNVERIFIED against a real implementation. sntrup761x25519 has no implementation in Go's standard library, so it stays advertised-only. A refusal is a failure only when another exchange with the same server completed; a connection that is merely closed is repeated once first. A scan reads the KEXINIT on one connection, opens one more per advertised hybrid it can run (not sntrup761x25519), adds one control exchange after a refusal, and adds one classical exchange for SSH-HOSTKEY-KNOWN when known_hosts is in use and no exchange verified a host key."},
+	{ID: "SSH-CLIENT-OUTCOMES", Why: "SSH negotiates by the client's preference list (RFC 4253 section 7.1). This applies the stock KexAlgorithms defaults of OpenSSH generations to the server's advertised list and shows which method each would negotiate. The status follows the newest generation: warn means the server advertises hybrids that stock OpenSSH 10 clients do not offer (for example only mlkem768nistp256-sha256), so they negotiate classical.",
+		Fix:   "Also offer mlkem768x25519-sha256 (OpenSSH 9.9+) or sntrup761x25519-sha512@openssh.com so stock clients get a hybrid.",
+		Notes: "Derived from the advertised list, not observed. The 10.0+ list is the one the OpenBSD ssh_config manual prints now; the notes say mlkem768x25519-sha256 arrived in 9.9 and became first in 10.0, and sntrup761x25519-sha512@openssh.com became the default in 9.0. A client with its own KexAlgorithms, and distribution builds with other defaults, can differ."},
+	{ID: "SSH-KEX-NSA-LIST", Why: "Advisory check, same basis as TLS-NSA-LIST. Passes when mlkem1024nistp384-sha384 is offered.",
+		Fix: "Offer mlkem1024nistp384-sha384 where your OpenSSH build has it (ssh -Q kex).",
+		Notes: nsaSource + " mlkem1024nistp384-sha384 is not in every build: the OpenSSH 10.5p1 of macOS 27.2.1 lists mlkem768x25519-sha256 and mlkem768nistp256-sha256 but not this one (checked with ssh -Q kex). " +
+			"OpenSSH's own post-quantum page names only mlkem768x25519-sha256 and sntrup761x25519-sha512."},
+	{ID: "SSH-HOSTKEY-PQ", Why: "A PQ host-key algorithm protects against signature forgery at connect time. Authentication is the later migration step; key exchange comes first.",
+		Fix:   "OpenSSH 10.6 (2026-10-06) enables ssh-mldsa44-ed25519. Keys generated with the earlier experimental name (10.4/10.5, @openssh.com suffix) must be regenerated.",
+		Notes: "The 10.6 name is the one OpenSSH's source uses from 10.6 on (ssh-mldsa-eddsa.c); check what your build offers with ssh -Q key."},
+	{ID: "SSH-HOSTKEY-KNOWN", Why: "A verified host-key signature proves that the server holds the private key of the host key it sent; it does not prove that this is the server you meant (a man in the middle with its own key passes that test too). This compares the key with known_hosts, the keys you already trust. pass: the key matches a known_hosts line. warn: known_hosts holds a different key of the same type for this host (the key was replaced, or the path leads elsewhere). fail: the key is marked @revoked. info: the host is not in known_hosts, known_hosts holds only other key types, or it trusts a certificate authority for the host.",
+		Fix:   "On a warn, compare the server's fingerprint out of band (ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub on the server) before you run ssh-keygen -R <host>.",
+		Notes: "Only a key from an exchange whose signature verified is compared; a server with no runnable ML-KEM hybrid (sntrup761 only, or classical only) gets one classical exchange for that purpose. Reads ~/.ssh/known_hosts when it exists, or the file given with --known-hosts (\"none\" turns it off); hashed entries (HashKnownHosts), pattern lists, * and ? wildcards, !negation and [host]:port entries are understood, matching ssh. The host-key types known_hosts holds for the target are offered first, as ssh does, so the server signs with a key that can be compared. Host certificates are not requested, so @cert-authority lines are reported but not checked. Not run in the quick profile (no confirming exchange). Checked against OpenSSH 10.5p1 with a file hashed by ssh-keygen -H, and against the OpenSSH 9.6p1 sshd of an Ubuntu 24.04 server."},
+	{ID: "SSHD-CONFIG", Why: "pqprobe local --sshd reads the SSH server's effective configuration with sshd -T: the result of sshd_config, its Include files and the built-in defaults, and with --sshd-match the Match blocks for that connection.",
+		Fix:   "Run as root (sudo pqprobe local --sshd): sshd -T loads the host keys. With --sshd-config a private configuration whose host keys you can read works without root.",
+		Notes: "unknown when sshd is missing or sshd -T printed no configuration (no host keys, no permission, a syntax error); the raw line shows sshd's own message."},
+	{ID: "SSHD-KEX", Why: "Whether the server's effective KexAlgorithms allows a PQ hybrid. pass: mlkem768x25519-sha256 or sntrup761x25519-sha512 is allowed (what stock OpenSSH clients offer). warn: only other hybrids (mlkem768nistp256-sha256, mlkem1024nistp384-sha384), which stock clients do not offer, so they negotiate classical. fail: no hybrid.",
+		Fix:   sshFix,
+		Notes: "The client's preference list decides which allowed method is used, so the order here does not matter. The remote pqprobe ssh probe shows what a connection from one place is actually offered; a Match block for other addresses can differ (use --sshd-match)."},
+	{ID: "SSHD-HOSTKEYS", Why: "The types of the configured host keys, read from their .pub files (the private keys are never read). A post-quantum host key protects against signature forgery at connect time; key exchange is the first step of the migration.",
+		Fix:   "OpenSSH 10.6 and later support ssh-mldsa44-ed25519 host keys; check ssh -Q key on the server. A post-quantum key is used only if HostKeyAlgorithms allows its algorithm (otherwise warn).",
+		Notes: "The report's auth is pq when every host key is post-quantum and allowed, pq-available when some are, classical when none are, unknown when a .pub file could not be read."},
+	{ID: "SSHD-PUBKEY-PQ", Why: "Whether PubkeyAcceptedAlgorithms lets users log in with a post-quantum key type (ssh-mldsa44-ed25519).",
+		Fix: "Informational. Allow the type once clients have post-quantum keys."},
+	{ID: "SSH-KEX-STRICT", Why: "Strict KEX (kex-strict-s-v00@openssh.com) is the Terrapin mitigation; unrelated to PQ but cheap to check in the same read.",
+		Fix: "Upgrade OpenSSH to a release with strict KEX."},
+	{ID: "SSH-VERSION", Why: "OpenSSH 9.0+ defaults to sntrup761x25519; 10.0+ defaults to mlkem768x25519. Older servers have no PQ KEX at all.",
+		Fix: "Upgrade OpenSSH."},
+	{ID: "WG-PSK", Why: "WireGuard's handshake is Curve25519 only. A 256-bit preshared key is mixed into the key derivation, so session keys do not depend on Curve25519 alone: the one in-protocol mitigation. A file can only show a static PSK, so the best posture a config earns is partial (see WG-PSK-STATIC).",
+		Fix: "Add PresharedKey to every peer ([Peer] in wg-quick configs); generate with wg genpsk.",
+		Notes: "Fail also when the PSK is all zero, not a base64 32-byte key, or equal to a peer's public key or the interface private key (then it is not a separate secret). " +
+			"A peer without PresharedKey is unknown, not a failure, when a PreUp/PostUp hook mentions rosenpass: Rosenpass sets the PSK at runtime, which only wireguard live can see. Another tool that sets PSKs at runtime (NetBird, a script) is not recognised in a file."},
+	{ID: "WG-PSK-REUSE", Why: "The same PSK on several peers means one leaked config exposes them all.", Fix: "One PSK per peer pair."},
+	{ID: "WG-PSK-PATTERN", Why: "The PSK has fewer than 8 distinct byte values. A random 32-byte key has that pattern with a probability of about 1 in 10^37, so the key was typed or derived by hand and may be guessable.",
+		Fix:   "Replace it with the output of wg genpsk on both ends.",
+		Notes: "Only this pattern is detected. pqprobe cannot measure the randomness of one key, so a key without the pattern can still be weak (derived from a password, reused from elsewhere)."},
+	{ID: "WG-PSK-STATIC", Why: "A PSK that never changes protects recorded traffic only while it stays secret, and only if it was never sent over a channel a quantum attacker could have recorded (copying it over a classical SSH session, for example). It gives no post-quantum forward secrecy: if it leaks later, every recorded session is exposed. That is why a static PSK is rated partial. Rosenpass runs its own post-quantum key exchange (rosenpass.eu names Classic McEliece and Kyber) and replaces the PSK about every 2 minutes.",
+		Fix:   "Run Rosenpass next to WireGuard so the PSK rotates; then pqprobe wireguard live --watch 150s checks the rotation.",
+		Notes: "Rotation is detected by hashing the PSK column of wg show; values are never retained or printed. When a PreUp/PostUp hook starts Rosenpass the detail says so, but the file alone cannot show that the PSK is replaced."},
+	{ID: "WG-CONF-PERMS", Why: "wg-quick configs contain the private key and PSKs.", Fix: "chmod 600 the file, owned by root."},
+	{ID: "WG-CURVE25519", Why: "Advisory check. WireGuard cannot move off Curve25519. A PSK keeps recorded traffic confidential while it stays secret; it does not make the handshake's authentication post-quantum.",
+		Fix:   "WireGuard cannot move off Curve25519: keep a PSK on every peer and rotate it with Rosenpass. Traffic that must stay within P-384/ML-KEM-1024 policy cannot use WireGuard.",
+		Notes: "Warning only under --policy cnsa."},
+	{ID: "WG-LIVE", Why: "State read from the wg tool on this host.", Fix: "See the WG-LIVE-* results."},
+	{ID: "WG-LIVE-PSK", Why: "Whether each live peer has a PSK set.", Fix: "As WG-PSK.",
+		Notes: "Fail also when the PSK equals the peer's public key or the interface private key."},
+	{ID: "WG-LIVE-HANDSHAKE", Why: "A recent handshake shows the peer is actually in use.", Fix: "Check endpoints and keys if it is missing."},
+	{ID: "WG-LIVE-ROTATION", Why: "Whether the PSK changed between readings during --watch. A change shows that something replaces the PSK; it does not show what: Rosenpass, NetBird's agent and a script that runs wg set look the same from here.",
+		Fix:   "Run Rosenpass; see WG-PSK-STATIC.",
+		Notes: "The posture is pq only when every PSK peer rotated during the watch and a rosenpass process or NetBird agent runs on this host (WG-ROSENPASS); otherwise it stays partial. A Rosenpass setup can look static when --watch is shorter than its interval (about 2 minutes): use 150s or more."},
+	{ID: "WG-ROSENPASS", Why: "Whether a rosenpass process or a NetBird agent runs on this host. NetBird runs Rosenpass inside its agent when started with --enable-rosenpass (NetBird PR #1153); pqprobe cannot read that setting, and a NetBird peer that lacks support or runs an older version falls back to plain WireGuard without a PSK.",
+		Fix:   "Install and start Rosenpass (or netbird up --enable-rosenpass) for PSK rotation.",
+		Notes: "Read with pgrep -x rosenpass and pgrep -x netbird. A process on this host does not prove that it feeds this interface."},
+	{ID: "TS-PROTOCOL", Why: "Tailscale 1.106.3 and later add an ephemeral ML-KEM-768 step to the WireGuard operations of their own handshake (Tailscale calls it a protocol change; standard WireGuard is unchanged) between nodes that both run it, and fall back to the standard WireGuard handshake when either node is older. It covers key exchange only: authentication stays classical.",
+		Fix: "Upgrade all nodes to 1.106.3 or later.",
+		Notes: "Tailscale's changelog says 1.106.4 (2026-12-03) shows a hybrid-pq label in tailscale status --verbose and reports a Protocol value of wg-v1-ts-pqh-v1 in tailscale status --json, which is what this check reads. " +
+			"Only a summary of the changelog was read, and the field has NOT been checked against a live node: no node running 1.106.4 or later was available. Whether an idle peer reports the value is not known."},
+	{ID: "LOCAL-OPENSSH", Why: "Local client version decides which PQ KEX it can offer.", Fix: "OpenSSH 10.0+ for mlkem768x25519; macOS ships its own OpenSSH, see SSH-CLIENT-KEX-SUPPORT."},
+	{ID: "LOCAL-OPENSSL", Why: "OpenSSL 3.5 added ML-KEM and the hybrid TLS groups.",
+		Fix:   "OpenSSL 3.5 or later. macOS: brew install openssl@3, then run it by its full path or put its bin directory before /usr/bin in PATH (the system openssl is LibreSSL).",
+		Notes: "Describes the openssl command found first on PATH, not the TLS library other programs use. LibreSSL is a warning below 4.3 and informational from 4.3: the release notes of 4.3.2 (the first stable 4.3 release) list a TLS key share for X25519MLKEM768 and 4.4 makes libtls prefer it; this check does not exercise either."},
+	{ID: "LOCAL-GO", Why: "Go 1.24 made X25519MLKEM768 the default TLS group.", Fix: "Go 1.24 or later."},
+	{ID: "LOCAL-TAILSCALE", Why: "See TS-PROTOCOL.", Fix: "Tailscale 1.106.3 or later (1.106.0 to 1.106.2 were test releases).",
+		Notes: "On macOS the client is looked up on PATH first and then inside the app bundle (/Applications/Tailscale.app/Contents/MacOS/Tailscale)."},
+	{ID: "LOCAL-WG", Why: "WireGuard tooling present on this host.", Fix: "Install wireguard-tools if you use WireGuard."},
+	{ID: "LOCAL-ROSENPASS", Why: "Rosenpass present on this host.", Fix: "Install Rosenpass for PSK rotation."},
+	{ID: "SSH-CLIENT-KEX-SUPPORT", Why: "Whether the local ssh build can speak a PQ KEX at all.",
+		Fix:   "Upgrade OpenSSH: 9.0 made sntrup761x25519 the default, 9.9 added mlkem768x25519 and 10.0 made it the first default. macOS ships its own OpenSSH that cannot be upgraded separately: update macOS, or install one with Homebrew (brew install openssh) and put its bin directory before /usr/bin in PATH (check with: which -a ssh).",
+		Notes: "Read from ssh -Q kex of the first ssh on PATH. A name that contains mlkem or sntrup counts. The list says what the build can do, not what it prefers (see SSH-CLIENT-KEX-PREFERRED)."},
+	{ID: "SSH-CLIENT-KEX-PREFERRED", Why: "Whether the effective KexAlgorithms list of the local ssh puts a PQ hybrid first. ssh offers its list in order and the server takes the first method it also supports, so a classical method ahead of the hybrid gives classical key exchange with servers that support both.",
+		Fix: "Put a hybrid first in the KexAlgorithms line that applies to the host:\n    KexAlgorithms mlkem768x25519-sha256,<the methods you already list>\n" +
+			"To keep the build's default list and only move the hybrid to the front, use the ^ form:\n    KexAlgorithms ^mlkem768x25519-sha256\n" +
+			"ssh uses the first KexAlgorithms value it finds, so edit the existing line instead of adding another one below it.\n" +
+			"Find the line: grep -n -i kexalgorithms ~/.ssh/config /etc/ssh/ssh_config /etc/ssh/ssh_config.d/* 2>/dev/null\n" +
+			"Check the result: ssh -G <host> | grep -i '^kexalgorithms'",
+		Notes: "Read from ssh -G <host>, which prints the effective list after ~/.ssh/config and the system configuration. It shows the client's preference only: against a server without a hybrid the exchange is still classical (check the server with pqprobe ssh <host>). " +
+			"Without --ssh-host the placeholder host pqprobe.invalid is used, so Host blocks written for real hosts do not apply. OpenSSH 10.1 and later also print a warning at connect time when the negotiated exchange is not post-quantum. A missing kexalgorithms line in the output gives unknown, never a failure."},
+	{ID: "SSH-CLIENT-KEYTYPE-PQ", Why: "Whether the local ssh build supports a PQ host/user key type.", Fix: "OpenSSH 10.6+ for ssh-mldsa44-ed25519."},
+	{ID: "SSH-BANNER", Why: "The server's identification string; used to map versions to PQ capability.", Fix: "None."},
+}
+
+// Lookup finds an entry by ID, case-insensitively.
+func Lookup(id string) (Entry, bool) {
+	for _, e := range catalog {
+		if strings.EqualFold(e.ID, id) {
+			return e, true
+		}
+	}
+	return Entry{}, false
+}
+
+// IDs returns all known IDs, sorted.
+func IDs() []string {
+	out := make([]string, 0, len(catalog))
+	for _, e := range catalog {
+		out = append(out, e.ID)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Render formats an entry for the terminal.
+func Render(e Entry) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n\nWhy it matters\n  %s\n\nFix\n", e.ID, e.Why)
+	for _, l := range strings.Split(e.Fix, "\n") {
+		fmt.Fprintf(&b, "  %s\n", l)
+	}
+	if e.Notes != "" {
+		fmt.Fprintf(&b, "\nLimits\n  %s\n", e.Notes)
+	}
+	return b.String()
+}

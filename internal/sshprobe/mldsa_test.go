@@ -1,0 +1,72 @@
+package sshprobe
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/admiralhr99/pqprobe/internal/check"
+)
+
+func TestCompositeMessageLayout(t *testing.T) {
+	m := compositeMessage([]byte("H"))
+	want := len(compositePrefix) + len(compositeLabel) + 1 + 64
+	if len(m) != want || !strings.HasPrefix(string(m), compositePrefix+compositeLabel+"\x00") {
+		t.Fatalf("M' is %d bytes, want %d: %q", len(m), want, m[:70])
+	}
+}
+
+func TestMLDSAEd25519RejectsBadLengths(t *testing.T) {
+	if err := verifyMLDSAEd25519(make([]byte, 10), []byte("h"), make([]byte, mldsa44SignatureSize+ed25519SigSize)); err == nil {
+		t.Fatal("short key accepted")
+	}
+	if err := verifyMLDSAEd25519(make([]byte, mldsa44PublicKeySize+ed25519KeySize), []byte("h"), make([]byte, 10)); err == nil {
+		t.Fatal("short signature accepted")
+	}
+}
+
+// Against OpenSSH 10.5p1: an ssh-mldsa44-ed25519@openssh.com host key made
+// by ssh-keygen. Built with Go 1.27 or later pqprobe offers the algorithm and
+// verifies OpenSSH's composite signature over the exchange hash; an older
+// build offers it only because the server has nothing else, and reports the
+// reply as unverified.
+func TestOracleMLDSAHostKey(t *testing.T) {
+	sshd, keygen := oracleTools(t)
+	key := filepath.Join(t.TempDir(), "ssh_host_mldsa44_ed25519_key")
+	if out, err := exec.Command(keygen, "-q", "-t", "mldsa44-ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
+		t.Skipf("this ssh-keygen cannot make ML-DSA keys: %v %s", err, out)
+	}
+	pub, err := os.ReadFile(key + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyType := strings.Fields(string(pub))[0]
+	port, why := startSSHDWith(t, sshd, []string{key}, "mlkem768x25519-sha256,curve25519-sha256", "HostKeyAlgorithms "+keyType+"\n")
+	if why != "" {
+		t.Skip(why)
+	}
+	ex := runExchange(context.Background(), oracleOpts(port), hybridMethods[0], nil)
+	want := OutcomeReply
+	if mldsaHostKeys {
+		want = OutcomeVerified
+	}
+	if ex.outcome != want || ex.hostKey.Type != keyType || ex.hostKey.Alg != keyType {
+		t.Fatalf("outcome %s (want %s), host key %+v, detail %q raw %q", ex.outcome, want, ex.hostKey, ex.detail, ex.raw)
+	}
+	rep := Probe(context.Background(), oracleOpts(port))
+	if r := rep.Find("SSH-HOSTKEY-PQ"); r == nil || r.Status == check.Info {
+		t.Fatalf("PQ host key not reported: %+v", r)
+	}
+	if rep.Auth != check.AuthPQ {
+		t.Fatalf("only a PQ host key is offered: auth %s", rep.Auth)
+	}
+	for _, r := range rep.Results {
+		if r.ID == "SSH-KEX-CONFIRMED" && r.Subject == "mlkem768x25519-sha256" && mldsaHostKeys &&
+			(r.Status != check.Pass || r.Evidence != check.EvidenceHandshake || !strings.Contains(r.Detail, keyType)) {
+			t.Fatalf("%+v", r)
+		}
+	}
+}

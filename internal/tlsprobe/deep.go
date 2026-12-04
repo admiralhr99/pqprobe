@@ -1,0 +1,397 @@
+package tlsprobe
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/admiralhr99/pqprobe/internal/certinfo"
+	"github.com/admiralhr99/pqprobe/internal/check"
+	"github.com/admiralhr99/pqprobe/internal/rawtls"
+)
+
+// The probes in this file send ClientHello messages crypto/tls cannot: pure
+// ML-KEM groups, chosen key shares or none, ML-DSA-only signature algorithms,
+// padded hellos and pre-TLS-1.2 versions. Their results follow the same rule as
+// the rest of the tool: a refusal counts only when the server demonstrably speaks
+// TLS 1.3 (some handshake completed), and timeouts or resets are "unknown".
+
+// padTarget is the size a padded classical ClientHello is brought to: larger
+// than the hybrid ClientHello a modern client sends (about 1.5 KB).
+const padTarget = 1900
+
+// Names of the raw probes in the runner.
+const (
+	rawPure768   = "pure768"
+	rawPure1024  = "pure1024"
+	rawPure512   = "pure512"
+	rawKyber     = "kyber-draft"
+	rawMLDSA     = "mldsa"
+	rawPrefA     = "pref-hybrid-first"
+	rawPrefB     = "pref-x25519-first"
+	rawHRR       = "hrr-upgrade"
+	rawHRRForced = "hrr-forced"
+	rawBigCH     = "big-clienthello"
+	rawFallback  = "classical-fallback"
+)
+
+// prefFix is the configuration side of a group-preference finding.
+const prefFix = "OpenSSL: Groups = X25519MLKEM768:X25519:secp384r1. nginx: ssl_ecdh_curve X25519MLKEM768:X25519:secp384r1. " +
+	"Go: leave tls.Config.CurvePreferences unset, or include X25519MLKEM768 in it (Go ranks the hybrid first itself)."
+
+var classicalGroups = []uint16{rawtls.GroupX25519, rawtls.GroupSecp256r1, rawtls.GroupSecp384r1, rawtls.GroupSecp521r1}
+
+func single(g uint16) rawtls.Hello { return rawtls.Hello{Groups: []uint16{g}, Shares: []uint16{g}} }
+
+func (ro rawOutcome) answered() bool { return ro.out != nil && ro.out.Answered() }
+
+func (ro rawOutcome) refused() bool {
+	return ro.out != nil && ro.out.Alert != nil && ro.out.Alert.Refuses()
+}
+
+// completed reports a TLS 1.3 handshake whose server Finished verified.
+func (ro rawOutcome) completed() bool {
+	return ro.out != nil && ro.out.TLS13() && ro.out.KeyExchangeOK
+}
+
+// accepted reports a completed handshake on group g.
+func (ro rawOutcome) accepted(g uint16) bool { return ro.completed() && ro.out.Group == g }
+
+// rawText is what the report shows as the raw error of a raw probe.
+func rawText(ro rawOutcome) string {
+	var parts []string
+	if ro.err != nil && !errorsIsSkipped(ro.err) {
+		parts = append(parts, ro.err.Error())
+	}
+	if o := ro.out; o != nil {
+		if o.Alert != nil {
+			parts = append(parts, "alert "+o.Alert.String())
+		}
+		if o.Violation != "" {
+			parts = append(parts, "protocol violation: "+o.Violation)
+		}
+		if o.ShareErr != "" {
+			parts = append(parts, "key share: "+o.ShareErr)
+		}
+		if o.FinishedErr != "" {
+			parts = append(parts, "finished: "+o.FinishedErr)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func errorsIsSkipped(err error) bool { return errors.Is(err, errSkipped) }
+
+func joinRaw(parts ...string) string {
+	var keep []string
+	for _, p := range parts {
+		if p != "" {
+			keep = append(keep, p)
+		}
+	}
+	return strings.Join(keep, " | ")
+}
+
+// chosen returns the group the server picked in a probe that did not follow a
+// HelloRetryRequest: the ServerHello group, or the one a HelloRetryRequest asked for.
+func chosen(o *rawtls.Outcome) (group uint16, ok bool) {
+	switch {
+	case o == nil:
+		return 0, false
+	case o.HRR:
+		return o.HRRGroup, true
+	case o.TLS13() && o.Group != 0:
+		return o.Group, true
+	}
+	return 0, false
+}
+
+func inconclusive(res check.Result, raw string) check.Result {
+	res.Status, res.Evidence = check.Unknown, ""
+	res.Detail = "inconclusive (timeout, reset, no TLS reply, an unexpected answer, or an alert that cannot be attributed because no handshake of this kind completed on this server); not counted as a finding"
+	res.Raw = raw
+	return res
+}
+
+// pureResult reports a pure ML-KEM group (no classical component).
+func pureResult(id string, g uint16, ro rawOutcome, tls13Seen, tls12Only bool) check.Result {
+	name := rawtls.GroupName(g)
+	res := check.Result{ID: id, Title: name + " pure post-quantum group", Raw: rawText(ro)}
+	o := ro.out
+	switch {
+	case tls12Only:
+		res.Status, res.Evidence, res.Raw = check.Info, check.EvidenceDerived, ""
+		res.Detail = "not supported: the server speaks TLS 1.2 only"
+	case ro.accepted(g):
+		res.Status, res.Evidence = check.Pass, check.EvidenceHandshake
+		res.Detail = "accepted: the server Finished verified, so both sides derived the same secret from the " +
+			fmt.Sprintf("%d-byte share", o.ShareLen)
+	case o != nil && o.TLS13() && o.Group == g && o.ShareErr == "" && rawtls.ProbeOnly(g):
+		res.Status, res.Evidence = check.Pass, check.EvidenceKeyShare
+		res.Detail = fmt.Sprintf("accepted: the server selected the group and answered with a well-formed %d-byte share. "+
+			"pqprobe has no private key for this group (Go has no ML-KEM-512), so the handshake was stopped at the ServerHello "+
+			"and the server Finished was not verified", o.ShareLen)
+	case o != nil && o.TLS13() && o.Group == g:
+		res.Status, res.Evidence = check.Warn, check.EvidenceKeyShare
+		res.Detail = "the server selected the group but the exchange did not verify: " + joinRaw(o.ShareErr, o.FinishedErr, o.Violation)
+		res.Fix = "The server's ML-KEM implementation or group codepoint handling looks broken; compare with openssl s_server -groups " + name + "."
+	case ro.refused() && tls13Seen:
+		res.Status, res.Evidence = check.Info, check.EvidenceAlert
+		res.Detail = "not supported (optional; hybrid groups are the deployed standard, pure ML-KEM is the newer, rarely enabled option)"
+	default:
+		return inconclusive(res, rawText(ro))
+	}
+	return res
+}
+
+// kyberDraftResult reports the obsolete X25519Kyber768Draft00 group (0x6399), the
+// pre-standard hybrid browsers offered before X25519MLKEM768. The probe sends a
+// share with no private key behind it and stops at the ServerHello, so acceptance
+// rests on the server selecting the group and sending a share of the right size.
+// The result is informational: current clients do not use the group.
+func kyberDraftResult(ro rawOutcome, tls13Seen, tls12Only bool) check.Result {
+	g := rawtls.GroupX25519Kyber768Draft00
+	res := check.Result{ID: "TLS-KEX-KYBER-DRAFT", Title: rawtls.GroupName(g) + " (obsolete pre-standard hybrid group)", Raw: rawText(ro)}
+	o := ro.out
+	switch {
+	case tls12Only:
+		res.Status, res.Evidence, res.Raw = check.Info, check.EvidenceDerived, ""
+		res.Detail = "not supported: the server speaks TLS 1.2 only"
+	case o != nil && o.TLS13() && o.Group == g && o.ShareErr == "":
+		res.Status, res.Evidence = check.Info, check.EvidenceKeyShare
+		res.Detail = fmt.Sprintf("accepted: the server selected the obsolete draft group and answered with a well-formed %d-byte share; "+
+			"the handshake was stopped at the ServerHello, so the exchange itself was not verified", o.ShareLen)
+		res.Fix = "Enable X25519MLKEM768 and take X25519Kyber768Draft00 out of the server's group list: browsers moved to X25519MLKEM768, " +
+			"and the draft is not compatible with the final ML-KEM."
+	case o != nil && o.TLS13() && o.Group == g:
+		res.Status, res.Evidence = check.Warn, check.EvidenceKeyShare
+		res.Detail = "the server selected the obsolete draft group but its share is malformed: " + joinRaw(o.ShareErr, o.Violation)
+		res.Fix = "Take X25519Kyber768Draft00 out of the server's group list; the draft is obsolete and this server's implementation of it looks broken."
+	case ro.refused() && tls13Seen:
+		res.Status, res.Evidence = check.Info, check.EvidenceAlert
+		res.Detail = "not supported (the draft is obsolete, so there is nothing to do)"
+	default:
+		return inconclusive(res, rawText(ro))
+	}
+	return res
+}
+
+// prefResult compares two hellos that list the same two groups, with a key
+// share for each, in opposite order. Equal answers mean the server ranks the
+// groups itself; different answers mean it follows the client.
+func prefResult(hy uint16, a, b rawOutcome) check.Result {
+	hn := rawtls.GroupName(hy)
+	res := check.Result{ID: "TLS-GROUP-PREF", Title: "Group preference when a client offers " + hn + " and x25519",
+		Raw: joinRaw(rawText(a), rawText(b)), Evidence: check.EvidenceKeyShare}
+	ga, oka := chosen(a.out)
+	gb, okb := chosen(b.out)
+	x := rawtls.GroupX25519
+	fix := "Rank " + hn + " before X25519 in the server's group preference. " + prefFix
+	switch {
+	case !oka || !okb:
+		return inconclusive(res, res.Raw)
+	case ga == hy && gb == hy:
+		res.Status = check.Pass
+		res.Detail = hn + " is chosen whichever order the client lists the groups: the server ranks it above x25519"
+	case ga == x && gb == x:
+		res.Status, res.Fix = check.Warn, fix
+		res.Detail = "x25519 is chosen even when the client lists " + hn + " first: the server ranks classical groups above the hybrid"
+	case ga == hy && gb == x:
+		res.Status = check.Info
+		res.Detail = "the server follows the client's order: clients that list " + hn + " first (browsers do) get it, clients that list x25519 first stay classical"
+	case ga == x && gb == hy:
+		res.Status, res.Fix = check.Warn, fix
+		res.Detail = "a client that lists " + hn + " first is given x25519 and one that lists x25519 first gets the hybrid: the server picks the group the client lists last"
+	default:
+		return inconclusive(res, res.Raw)
+	}
+	return res
+}
+
+// hrrResult covers a client that lists the hybrid group but sends only an
+// x25519 share: does the server ask for the hybrid with a HelloRetryRequest?
+func hrrResult(hy uint16, ro rawOutcome) check.Result {
+	hn := rawtls.GroupName(hy)
+	res := check.Result{ID: "TLS-HRR", Title: "HelloRetryRequest upgrade to " + hn + " (client lists it but sends only an x25519 share)", Raw: rawText(ro)}
+	o := ro.out
+	switch {
+	case o != nil && o.HRR && o.HRRGroup == hy && o.KeyExchangeOK && o.Group == hy:
+		res.Status, res.Evidence = check.Pass, check.EvidenceHandshake
+		res.Detail = "the server asked for " + hn + " in a HelloRetryRequest and the retried handshake completed"
+	case o != nil && o.HRR && o.HRRGroup == hy:
+		res.Status, res.Evidence = check.Warn, check.EvidenceHRR
+		res.Detail = "the server asked for " + hn + " in a HelloRetryRequest but the retried handshake did not complete: " + rawText(ro)
+		res.Fix = "Check the server's HelloRetryRequest handling: a client without a hybrid share cannot reach the hybrid group. Compare with openssl s_server."
+	case o != nil && o.HRR:
+		res.Status, res.Evidence = check.Info, check.EvidenceHRR
+		res.Detail = "the server answered with a HelloRetryRequest for " + rawtls.GroupName(o.HRRGroup) + ", not for " + hn
+	case o != nil && o.TLS13() && o.Group == rawtls.GroupX25519:
+		res.Status, res.Evidence = check.Info, check.EvidenceKeyShare
+		res.Detail = "the server used the offered x25519 share and never asked for " + hn +
+			": a client that lists the hybrid but sends only an x25519 share stays classical"
+	default:
+		return inconclusive(res, rawText(ro))
+	}
+	return res
+}
+
+// hrrForcedResult sends no key share at all, so only a HelloRetryRequest can
+// move the handshake forward.
+func hrrForcedResult(hy uint16, ro rawOutcome) check.Result {
+	hn := rawtls.GroupName(hy)
+	res := check.Result{ID: "TLS-HRR-FORCED", Title: "Forced HelloRetryRequest (client lists only " + hn + " and sends no key share)", Raw: rawText(ro)}
+	o := ro.out
+	switch {
+	case o != nil && o.HRR && o.HRRGroup == hy && o.KeyExchangeOK && o.Group == hy:
+		res.Status, res.Evidence = check.Pass, check.EvidenceHandshake
+		res.Detail = "the server sent a HelloRetryRequest and the retried handshake completed"
+	case o != nil && o.HRR && o.HRRGroup == hy:
+		res.Status, res.Evidence = check.Warn, check.EvidenceHRR
+		res.Detail = "the server sent a HelloRetryRequest but the retried handshake did not complete: " + rawText(ro)
+		res.Fix = "The server accepts " + hn + " when a share is sent but fails after retrying: check its HelloRetryRequest handling."
+	case ro.refused():
+		res.Status, res.Evidence = check.Warn, check.EvidenceAlert
+		res.Detail = "the server refused a hello that lists " + hn + " without a key share, although it accepts the group when a share is sent: HelloRetryRequest is not supported"
+		res.Fix = "Enable HelloRetryRequest handling: clients that do not pre-send a hybrid share cannot reach " + hn + " otherwise."
+	default:
+		return inconclusive(res, rawText(ro))
+	}
+	return res
+}
+
+// mldsaResult reports whether the server can authenticate with ML-DSA.
+func mldsaResult(ro rawOutcome, tls13Seen, tls12Only bool) check.Result {
+	res := check.Result{ID: "TLS-MLDSA", Title: "ML-DSA certificate authentication (client accepts only ML-DSA signatures)", Raw: rawText(ro)}
+	o := ro.out
+	switch {
+	case tls12Only:
+		res.Status, res.Evidence, res.Raw = check.Info, check.EvidenceDerived, ""
+		res.Detail = "no ML-DSA certificate: the server speaks TLS 1.2 only, and ML-DSA authentication needs TLS 1.3"
+	case ro.completed() && rawtls.SigIsPQ(o.SigScheme) && o.SigCheck == rawtls.SigCheckFailed:
+		res.Status, res.Evidence = check.Warn, check.EvidenceHandshake
+		res.Detail = "the server signed CertificateVerify with " + rawtls.SigName(o.SigScheme) +
+			", but the signature does not verify with its certificate's key (" + o.SigCheckErr + "): a broken server, or something between pqprobe and the server"
+		res.Fix = "Check the server's ML-DSA certificate and key pair; compare with openssl s_client -sigalgs mldsa65 from another network."
+	case ro.completed() && rawtls.SigIsPQ(o.SigScheme):
+		res.Status, res.Evidence = check.Pass, check.EvidenceHandshake
+		res.Detail = "the server authenticated with " + rawtls.SigName(o.SigScheme) + " (post-quantum signature)"
+		if o.SigCheck == rawtls.SigCheckVerified {
+			res.Detail += "; the CertificateVerify signature verified with the certificate's ML-DSA key"
+		} else {
+			res.Detail += "; the CertificateVerify signature was not verified (" + o.SigCheckErr + "; ML-DSA needs a pqprobe built with Go 1.27 or later)"
+		}
+		if len(o.Chain) > 0 {
+			res.Detail += "; chain: " + certinfo.Analyze(o.Chain, certinfo.Options{}).Describe()
+		}
+	case ro.completed():
+		res.Status, res.Evidence = check.Info, check.EvidenceHandshake
+		res.Detail = "the server completed the handshake although the client accepts only ML-DSA signatures, and signed with " + rawtls.SigName(o.SigScheme)
+	case ro.refused() && tls13Seen:
+		res.Status, res.Evidence = check.Info, check.EvidenceAlert
+		res.Detail = "no ML-DSA certificate: the server refused a client that accepts only ML-DSA signatures (expected today; PQ certificates are not deployed on the public web yet)"
+	default:
+		return inconclusive(res, rawText(ro))
+	}
+	return res
+}
+
+// largeCHResult compares a small classical hello (the control), the same
+// classical hello padded past hybrid size, and the hybrid probe. Only one
+// property differs between the first two, so a failure of the padded one is
+// about size, not about post-quantum groups.
+func largeCHResult(ctrl outcome, big rawOutcome, hy outcome, hyRan bool) check.Result {
+	res := check.Result{ID: "TLS-LARGE-CH", Title: "Large ClientHello (hybrid-sized) handling", Evidence: check.EvidenceComparison, Raw: rawText(big)}
+	size := 0
+	if big.out != nil {
+		size = big.out.CHBytes
+	}
+	_, answered := chosen(big.out)
+	silent := !big.answered() && big.err != nil && transient(big.err)
+	if size == 0 {
+		size = padTarget
+	}
+	switch {
+	case ctrl.state == nil:
+		res.Status, res.Evidence = check.Unknown, ""
+		res.Detail = "no baseline: the small classical ClientHello did not complete, so size cannot be compared"
+	case answered:
+		res.Status = check.Pass
+		res.Detail = fmt.Sprintf("a classical ClientHello padded to %d bytes was answered", size)
+		if hyRan && hy.err != nil && transient(hy.err) {
+			res.Status = check.Info
+			res.Detail += ", so size does not explain the failed hybrid probe: look at the hybrid handling itself"
+		}
+	case silent:
+		res.Status = check.Warn
+		res.Detail = fmt.Sprintf("a classical ClientHello padded to %d bytes got no TLS answer (%s) while the small control completed: "+
+			"the server or a device in front of it fails on ClientHello messages as large as a hybrid one, so hybrid key exchange fails for clients behind the same path",
+			size, big.err)
+		res.Fix = "Find the device that mishandles large or fragmented ClientHello messages (some load balancers and TLS-inspecting firewalls read only the first TCP segment) and update or reconfigure it."
+	case big.refused():
+		res.Status, res.Evidence = check.Info, check.EvidenceAlert
+		res.Detail = "the server answered a padded ClientHello with an alert, so a size problem cannot be separated from a policy refusal"
+	default:
+		res.Status, res.Evidence, res.Detail = check.Unknown, "", "inconclusive"
+	}
+	return res
+}
+
+// legacyVerdict classifies the answer to a pre-TLS-1.2 hello. Neither value
+// set means inconclusive: a timeout or reset is not a refusal.
+func legacyVerdict(lo legacyOutcome) (accepted, refused bool) {
+	o := lo.out
+	switch {
+	case o == nil:
+		return false, false
+	case o.Accepted:
+		return true, false
+	case o.Alert != nil && (o.Alert.Desc == 70 || o.Alert.Refuses()):
+		return false, true
+	case o.ServerVersion != 0:
+		return false, true
+	}
+	return false, false
+}
+
+// legacyResult reports whether a pre-TLS-1.2 version is accepted.
+func legacyResult(id string, version uint16, lo legacyOutcome) check.Result {
+	name := rawtls.VersionName(version)
+	res := check.Result{ID: id, Title: name + " accepted", Raw: errText(lo.err)}
+	if errorsIsSkipped(lo.err) {
+		res.Raw = ""
+	}
+	o := lo.out
+	accepted, refused := legacyVerdict(lo)
+	switch {
+	case accepted:
+		res.Evidence = check.EvidenceServerHello
+		res.Fix = "Disable it: nginx ssl_protocols TLSv1.2 TLSv1.3; Apache SSLProtocol -all +TLSv1.2 +TLSv1.3; OpenSSL config MinProtocol = TLSv1.2."
+		if version == rawtls.VersionSSL30 {
+			res.Status = check.Fail
+			res.Detail = "the server answered an SSL 3.0 hello with an SSL 3.0 ServerHello; SSL 3.0 is broken (POODLE) and prohibited by RFC 7568"
+		} else {
+			res.Status = check.Warn
+			res.Detail = "the server answered a " + name + " hello with a " + name + " ServerHello; RFC 8996 deprecates it, and it only ever offers classical key exchange"
+		}
+	case refused && o.Alert != nil:
+		res.Status, res.Evidence = check.Pass, check.EvidenceAlert
+		res.Detail = "refused with alert " + o.Alert.String()
+		res.Raw = ""
+	case refused:
+		res.Status, res.Evidence = check.Pass, check.EvidenceServerHello
+		res.Detail = "the server answered a " + name + " hello with " + rawtls.VersionName(o.ServerVersion) + ", so " + name + " is not accepted"
+	case errorsIsSkipped(lo.err):
+		res.Status, res.Detail = check.Unknown, "not probed"
+	default:
+		res.Status, res.Detail = check.Unknown, "inconclusive (timeout, reset or no TLS reply); not counted as refused"
+	}
+	return res
+}
+
+// classicalVerdict reads the raw probe that offers only classical groups.
+func classicalVerdict(ro rawOutcome) (accepted, refused bool) {
+	if g, ok := chosen(ro.out); ok && rawtls.LookupGroup(g).Class == rawtls.ClassClassical {
+		return true, false
+	}
+	return false, ro.refused()
+}

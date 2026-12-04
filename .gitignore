@@ -1,0 +1,22 @@
+# built binaries
+/pqprobe
+/pqprobe.exe
+/pqprobe-*
+/dist/
+*.test
+
+# coverage and profiles
+*.out
+*.prof
+coverage.*
+
+# reports written by a local run
+*.html
+!docs/**/*.html
+/.pqprobe-*
+
+# editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,23 @@
+[README](../README.md) · [Documentation](../README.md#documentation)
+
+# Targets and output
+
+**Targets.** `host[:port[:service]]`, `[v6]:port[:service]` or a URL (`https://`, `ssh://`, `smtp://`, `imap://`, `pop3://`, `ftp://`, `postgres://`). `service` is `tls`, `ssh` or a STARTTLS protocol. Without one the port decides: 22 is SSH; 25, 587, 143, 110, 21 and 5432 are their STARTTLS protocol; anything else is TLS.
+
+- `-i FILE` reads one target per line, optionally followed by the server name to send as SNI (space, tab or comma separated; `#` starts a comment; `-` is stdin).
+- `--nmap FILE` reads `nmap -oX` XML: every open TCP port whose service pqprobe can probe becomes a target; the ports it cannot probe are listed on stderr.
+- `--all-ips` probes every address a name resolves to instead of the one the system picks.
+
+**Formats** (`--format`, `-o FILE`; `--json` is an alias for `--format json`):
+
+| Format | Notes |
+|---|---|
+| `text` | Terminal report, one block per target, a `summary:` line and, with `--require`, a `require:` line |
+| `json` | One document: `tool`, `version`, `generated`, `reports[]`, `summary` (with `require` counts when a gate is set) |
+| `jsonl` | One JSON object per line, one per report: `tool`, `version` and `generated` next to the report's own fields |
+| `csv` | One row per result, 19 columns (`auth` follows `posture`), the report's facts repeated on every row. A cell gets a leading `'` when its first character that is not white space is a formula character (`=`, `+`, `-`, `@`, or their fullwidth forms), because some importers trim leading spaces, and when it starts with a tab, CR or LF |
+| `html` | **One self-contained file**: inline CSS, no JavaScript, no external resources, a CSP of `default-src 'none'; style-src 'unsafe-inline'`, light and dark, print styles. A split bar, an index and one card per target with the score meters and the result table |
+
+`-o` writes through a temporary file in the same directory (mode 0600, created exclusively under a random name) and renames it, so a failed run never leaves a half-written report, and prints `wrote N report(s) to FILE` on stderr. A symlink at the destination is replaced, never written through. A run killed outright (SIGKILL) can leave a `.pqprobe-*` file of mode 0600 behind.
+Text a scan reads from servers it does not control (banners, certificate names, error strings) is cleaned of control characters, bidirectional overrides, zero-width and separator characters at **one point** before any format is written, so no field can forge a result, header or summary line or smuggle a terminal escape sequence. The HTML report escapes every value by context with `html/template`; tests feed attribute-breaking, script and SVG payloads through every field and check that no element, event handler or link appears.
+What a server can make pqprobe hold is bounded: 18 KiB per TLS record, 256 KiB per TLS handshake message, 1 MiB per SSH connection, 64 KiB of STARTTLS replies, 1 MiB per target-file line, 16 MiB of `known_hosts`, 32 addresses per name with `--all-ips`; every connection has a deadline, and retries follow only timeouts, resets and early closes.

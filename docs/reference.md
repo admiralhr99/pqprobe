@@ -1,0 +1,41 @@
+[README](../README.md) · [Documentation](../README.md#documentation)
+
+# Reference
+
+## Minimum versions that matter
+
+| Component | PQ key exchange by default |
+|---|---|
+| OpenSSH | `sntrup761x25519-sha512` since 9.0, `mlkem768x25519-sha256` added in 9.9 and default since 10.0; 10.1 and later warn at connect time when the exchange is not PQ ([openssh.com/pq.html](https://www.openssh.com/pq.html)) |
+| OpenSSH PQ signature | `ssh-mldsa44-ed25519`: experimental under an `@openssh.com` name from 10.4 (off by default; `ssh -Q key` of the 10.5p1 tested here lists only that name), the plain name enabled in 10.6; keys made with the experimental name must be regenerated ([10.4 release notes](https://openssh.org/txt/release-10.4), [oss-security post](https://openwall.com/lists/oss-security/2026/10/06/2)) |
+| OpenSSL | 3.5+ (`X25519MLKEM768`) |
+| LibreSSL | 4.3.x adds an `X25519MLKEM768` TLS key share (first stable release 4.3.2) and 4.4 makes libtls prefer it, per its [release notes](https://www.libressl.org/releases.html) (not tested here); the macOS system `openssl` is LibreSSL 3.3.6 |
+| Go | 1.24+ (`crypto/tls`) |
+| Java | JDK 27 puts `X25519MLKEM768` first in the default groups and does not enable the two NIST-curve hybrids by default ([JEP 527](https://openjdk.org/jeps/527); not tested here) |
+| Tailscale | 1.106.3+ (peers must also be new); the status label needs 1.106.4+ |
+
+## Glossary
+
+- **HNDL (harvest now, decrypt later):** traffic recorded today can be decrypted once a quantum computer exists. This is why key exchange is migrated first.
+- **Shor's algorithm:** breaks RSA, DH and elliptic-curve crypto on a large enough quantum computer. The main threat.
+- **Grover's algorithm:** only halves symmetric key strength (AES-128 -> ~64-bit effective); use 256-bit keys.
+- **ML-KEM (FIPS 203):** NIST key-encapsulation standard; replaces RSA key transport and (E)CDH key exchange.
+- **ML-DSA (FIPS 204):** NIST lattice signature standard. **SLH-DSA (FIPS 205):** hash-based signatures, the conservative option.
+- **Hybrid:** classical and PQ algorithms combined (`X25519MLKEM768`), so security holds if either one holds.
+- **Crypto-agility:** being able to swap algorithms without disrupting operations; the NCSC argues organisations should plan for it as part of migration.
+
+## Sources
+
+- [NSA: Immediate Actions to Push Toward Post-Quantum](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF) (read as search excerpts only, see [nsa-advisory.md](nsa-advisory.md))
+- [NSA press release, 2026-12-02](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/)
+- [Joint statement from ONCD, NSA and CISA](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/)
+- [Cloud Security Alliance research note on the NSA advisory](https://labs.cloudsecurityalliance.org/research/csa-research-note-nsa-immediate-pqc-directive-private-disclo/) (describes the advisory's inventory wording and reports the Valsorda reading)
+- [RFC 10024: Post-Quantum Traditional (PQ/T) Hybrid Key Agreement Mechanisms for TLS 1.3](https://datatracker.ietf.org/doc/html/rfc10024) and [RFC 10042: Post-Quantum/Traditional Hybrid Key Exchange with the Module-Lattice-Based Key-Encapsulation Mechanism for Use in SSH](https://www.rfc-editor.org/rfc/rfc10042)
+- [OpenSSH: post-quantum cryptography](https://www.openssh.com/pq.html), [OpenSSH 10.4 release notes](https://openssh.org/txt/release-10.4) and [oss-security post of 2026-10-06](https://openwall.com/lists/oss-security/2026/10/06/2)
+- [Chrome: keeping HTTPS connections safe](https://blog.google/security/keeping-https-connections-safe-in-chrome/) (P-256 CA keys, MTC)
+- [NCSC: cryptographic agility as part of your PQC migration](https://www.ncsc.gov.uk/blogs/cryptographic-agility-part-of-your-pqc-migration)
+- [Cloudflare PQC support matrix](https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-support/)
+- [Tailscale changelog](https://tailscale.com/changelog) (1.106.3 and 1.106.4) and [Tailscale: post-quantum key exchange](https://tailscale.com/blog/pqc-key-exchange)
+- [Rosenpass](https://rosenpass.eu) and [NetBird PR #1153](https://github.com/netbirdio/netbird/pull/1153)
+- [Let's Encrypt: crypto algorithms (2026-12-03)](https://letsencrypt.org/2026/12/03/crypto-algorithms)
+- [LibreSSL release notes](https://www.libressl.org/releases.html) and [JEP 527](https://openjdk.org/jeps/527)

@@ -1,0 +1,201 @@
+package tlsprobe
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/admiralhr99/pqprobe/internal/check"
+)
+
+func startServer(t *testing.T, cfg *tls.Config) int {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.TLS = cfg
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv.Listener.Addr().(*net.TCPAddr).Port
+}
+
+func probe(t *testing.T, port int) *check.Report {
+	t.Helper()
+	return Probe(context.Background(), Options{
+		Host: "127.0.0.1", Port: port, Timeout: 3 * time.Second, Dialer: &net.Dialer{},
+	})
+}
+
+func status(t *testing.T, r *check.Report, id string) check.Status {
+	t.Helper()
+	res := r.Find(id)
+	if res == nil {
+		t.Fatalf("result %s missing; have %+v", id, r.Results)
+	}
+	return res.Status
+}
+
+func TestProbeHybridServer(t *testing.T) {
+	r := probe(t, startServer(t, &tls.Config{}))
+	if r.Posture != check.PosturePQ {
+		t.Fatalf("posture = %s, want pq; results %+v", r.Posture, r.Results)
+	}
+	if s := status(t, r, "TLS-KEX-X25519MLKEM768"); s != check.Pass {
+		t.Fatalf("X25519MLKEM768 = %s", s)
+	}
+	if s := status(t, r, "TLS-KEX-NEGOTIATED"); s != check.Pass {
+		t.Fatalf("negotiated = %s", s)
+	}
+}
+
+func TestProbeClassicalOnlyServer(t *testing.T) {
+	r := probe(t, startServer(t, &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}}))
+	if r.Posture != check.PostureClassical {
+		t.Fatalf("posture = %s, want classical", r.Posture)
+	}
+	res := r.Find("TLS-KEX-X25519MLKEM768")
+	if res.Status != check.Fail || res.Raw == "" || res.Fix == "" {
+		t.Fatalf("want fail with raw alert and fix, got %+v", res)
+	}
+	// optional groups are informational, never a failure
+	if s := status(t, r, "TLS-KEX-SECP384R1MLKEM1024"); s != check.Info {
+		t.Fatalf("optional group = %s, want info", s)
+	}
+}
+
+func TestNegotiatedWarnsWhenServerPrefersClassical(t *testing.T) {
+	classic := outcome{state: &tls.ConnectionState{CurveID: tls.X25519}}
+	hybrid := outcome{state: &tls.ConnectionState{CurveID: tls.X25519MLKEM768}}
+
+	res, h := negotiated(classic, true)
+	if res.Status != check.Warn || h {
+		t.Fatalf("classical pick with hybrid support: %+v hybrid=%v", res, h)
+	}
+	if res, _ := negotiated(classic, false); res.Status != check.Info {
+		t.Fatalf("classical pick without hybrid support = %s, want info", res.Status)
+	}
+	if res, h := negotiated(hybrid, true); res.Status != check.Pass || !h {
+		t.Fatalf("hybrid pick: %+v", res)
+	}
+	if res, _ := negotiated(outcome{err: fmt.Errorf("boom")}, true); res.Status != check.Unknown || res.Raw != "boom" {
+		t.Fatalf("failed handshake: %+v", res)
+	}
+}
+
+func TestDecidePosture(t *testing.T) {
+	cases := []struct {
+		name                                                            string
+		anyPass, negHybrid, negFailed, tls12Only, tls13Seen, anyUnknown bool
+		want                                                            check.Posture
+	}{
+		{"hybrid accepted and negotiated", true, true, false, false, true, false, check.PosturePQ},
+		{"hybrid accepted, default handshake failed", true, false, true, false, true, false, check.PosturePQ},
+		{"hybrid accepted but classical preferred", true, false, false, false, true, false, check.PosturePartial},
+		{"tls1.2 only", false, false, true, true, false, false, check.PostureClassical},
+		{"tls1.3 seen, every group answered no", false, false, false, false, true, false, check.PostureClassical},
+		{"tls1.3 seen but a group was inconclusive", false, false, false, false, true, true, check.PostureUnknown},
+		{"nothing reachable", false, false, true, false, false, true, check.PostureUnknown},
+	}
+	for _, c := range cases {
+		got := decidePosture(c.anyPass, c.negHybrid, c.negFailed, c.tls12Only, c.tls13Seen, c.anyUnknown)
+		if got != c.want {
+			t.Errorf("%s: got %s want %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestProbeTLS12Only(t *testing.T) {
+	r := probe(t, startServer(t, &tls.Config{MaxVersion: tls.VersionTLS12}))
+	if r.Posture != check.PostureClassical {
+		t.Fatalf("posture = %s, want classical", r.Posture)
+	}
+	if s := status(t, r, "TLS-13"); s != check.Fail {
+		t.Fatalf("TLS-13 = %s, want fail", s)
+	}
+}
+
+func TestProbeUnreachableIsUnknownNotClassical(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close() // nothing listens any more
+	r := probe(t, port)
+	if r.Posture != check.PostureUnknown {
+		t.Fatalf("posture = %s, want unknown", r.Posture)
+	}
+	for _, res := range r.Results {
+		if res.Status == check.Fail || res.Status == check.Pass {
+			t.Fatalf("unreachable target produced %s for %s", res.Status, res.ID)
+		}
+	}
+}
+
+func TestProbeNonTLSServerIsUnknown(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = c.Write([]byte("SSH-2.0-test\r\n")); time.Sleep(200 * time.Millisecond); c.Close() }()
+		}
+	}()
+	r := probe(t, l.Addr().(*net.TCPAddr).Port)
+	if r.Posture != check.PostureUnknown {
+		t.Fatalf("posture = %s, want unknown", r.Posture)
+	}
+}
+
+func TestRejected(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{fmt.Errorf("remote error: tls: handshake failure"), true},
+		{fmt.Errorf("remote error: tls: illegal parameter"), true},
+		{fmt.Errorf("remote error: tls: insufficient security"), true},
+		{fmt.Errorf("wrapped: %w", fmt.Errorf("remote error: tls: handshake failure")), true},
+		{fmt.Errorf("i/o timeout"), false},
+		{fmt.Errorf("connection reset by peer"), false},
+		{fmt.Errorf("remote error: tls: protocol version not supported"), false},
+	}
+	for _, c := range cases {
+		if got := rejected(c.err); got != c.want {
+			t.Errorf("%v: got %v want %v", c.err, got, c.want)
+		}
+	}
+}
+
+func TestApplyControlFailure(t *testing.T) {
+	r := check.New("tls", "x:443")
+	r.Posture = check.PostureClassical
+	r.Add(check.Result{ID: "TLS-KEX-X25519MLKEM768", Status: check.Fail, Detail: "server rejected"})
+	r.Add(check.Result{ID: "TLS-13", Status: check.Pass})
+	ApplyControlFailure(r, fmt.Errorf("boom"))
+	if r.Posture != check.PostureUnknown {
+		t.Fatalf("posture = %s", r.Posture)
+	}
+	if r.Find("TLS-KEX-X25519MLKEM768").Status != check.Unknown {
+		t.Fatal("fail should be downgraded to unknown")
+	}
+	if r.Find("TLS-13").Status != check.Pass {
+		t.Fatal("non-KEX results must be untouched")
+	}
+	if len(r.Notes) == 0 {
+		t.Fatal("expected a note")
+	}
+}

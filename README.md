@@ -1,0 +1,162 @@
+# pqprobe
+
+[![ci](https://github.com/admiralhr99/pqprobe/actions/workflows/ci.yml/badge.svg)](https://github.com/admiralhr99/pqprobe/actions/workflows/ci.yml)
+
+Read-only post-quantum (PQ) status checker for **TLS** (including STARTTLS), **SSH** and **WireGuard**, plus a check of the local machine.
+One static Go binary, no credentials, no agents. No probe authenticates or sends application data: TLS probes end at the handshake, STARTTLS stops at the upgrade, and the SSH confirming exchange is dropped before NEWKEYS.
+
+Every report keeps two things apart: the **posture** rates key exchange (what protects recorded traffic against a future quantum attacker), and **auth** rates how the server proves who it is (certificate chain, host keys), which a hybrid key exchange does not change. Every result says how strong its evidence is. pqprobe checks network protocols and local configuration; it is not a full cryptographic inventory (see [Limits](#limits)).
+
+```
+$ pqprobe tls cloudflare.com --score
+== tls  cloudflare.com:443  [posture: pq]
+   mode=hybrid-preferred  fallback=classical-accepted  auth=classical
+  score: 68/100 (B)
+    Key exchange              45/45  X25519MLKEM768 negotiated (post-quantum)
+    Protocol                   5/15  TLS 1.3, TLS 1.0/1.1 still accepted
+    Certificate chain          6/28  weakest non-root link ECDSA-P-256 (non-cnsa-ecc)
+    Leaf lifetime             12/12  91 days
+  PASS  TLS-13                     TLS 1.3 - classical control handshake (cipher TLS_AES_128_GCM_SHA256)
+  PASS  TLS-KEX-X25519MLKEM768     X25519MLKEM768 hybrid group - accepted
+  INFO  TLS-KEX-SECP384R1MLKEM1024 SecP384r1MLKEM1024 hybrid group - not supported (optional; ...
+  PASS  TLS-GROUP-PREF             Group preference when a client offers X25519MLKEM768 and x25519 - ...
+  PASS  TLS-HRR                    HelloRetryRequest upgrade to X25519MLKEM768 (client lists it but sends only ...
+  WARN  TLS-10-ACCEPTED            TLS 1.0 accepted - the server answered a TLS 1.0 hello with a TLS 1.0 ServerHello; ...
+  ...
+  note: control: cloudflare.com completed an X25519MLKEM768 handshake from this network, so negative results are attributed to the targets
+summary: 1 pq, 0 partial, 0 classical, 0 unknown
+```
+
+## Install
+
+```
+CGO_ENABLED=0 go install github.com/admiralhr99/pqprobe/cmd/pqprobe@latest
+```
+
+Needs Go 1.26.10 or later (with an older `go` and the default `GOTOOLCHAIN=auto`, the go command downloads 1.26.10 itself). Built with Go 1.27 or later, pqprobe also verifies ML-DSA signatures (TLS CertificateVerify, certificate chains, SSH `ssh-mldsa44-ed25519` host keys); `GOTOOLCHAIN=go1.27.4 go install ...` gets that from any Go 1.21+. `CGO_ENABLED=0` gives the static binary; without it a Linux build links the system resolver. `pqprobe --version` prints the module version it was installed at.
+
+Prebuilt binaries for Linux, macOS (amd64, arm64) and Windows (amd64) are on the [Releases](https://github.com/admiralhr99/pqprobe/releases) page, built with Go 1.27 (ML-DSA verification included). Each release has a `SHA256SUMS` file and a GitHub build provenance attestation:
+
+```
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify pqprobe_<version>_linux_amd64.tar.gz -R admiralhr99/pqprobe
+```
+
+pqprobe is developed and tested on macOS and Linux. The Windows build runs the network probes (`tls`, `ssh`, `scan`) and `explain`; `wireguard live` and `local` call Unix tools and were not tested there.
+
+## Quick start
+
+```
+pqprobe tls example.com                         # TLS: groups, mode, certificates
+pqprobe tls example.com --score                 # plus the 100-point rating
+pqprobe tls --starttls smtp mail.example.com:587
+pqprobe ssh example.com                         # SSH: KEX, confirming exchange, host key vs known_hosts
+pqprobe scan -i targets.txt --format html -o report.html
+pqprobe wireguard conf /etc/wireguard/wg0.conf
+sudo pqprobe wireguard live wg0 --watch 150s    # is the PSK rotated (Rosenpass, NetBird)?
+pqprobe local --sshd                            # this machine's ssh client and sshd
+pqprobe explain TLS-MODE                        # what a result means and how to fix it
+```
+
+## What it checks
+
+| Command | Checks | Needs |
+|---|---|---|
+| `pqprobe tls <host[:port]>...` | TLS 1.3 hybrid groups (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) and pure ML-KEM groups (`MLKEM768`; thorough adds `MLKEM1024` and `MLKEM512`), the obsolete `X25519Kyber768Draft00` (thorough), what a default client negotiates, the server's **mode** (hybrid-preferred, hybrid-required, ...), group preference, HelloRetryRequest upgrade, TLS 1.0-1.2 acceptance, **static RSA key exchange**, ML-DSA authentication, large-ClientHello middlebox detection, certificate chain tiers and lifetime. `--starttls smtp\|imap\|pop3\|ftp\|postgres` upgrades in-band first | network |
+| `pqprobe ssh <host[:port]>...` | PQ hybrids in the server's KEXINIT, a **confirming exchange** per hybrid (proves it works when the host-key signature can be verified, not only that it is listed), the received host key against `known_hosts`, what stock OpenSSH generations negotiate, PQ host-key names, strict KEX | network |
+| `pqprobe scan [target]... [-i FILE] [--nmap FILE]` | A mixed list of TLS, STARTTLS and SSH targets from arguments, a target file (optional SNI column) or the XML of `nmap -oX` | network |
+| `pqprobe wireguard conf <file>...` | `wg-quick` configs: PSK present / valid / non-zero / not reused / not equal to a key / no obvious pattern, Rosenpass hooks, file permissions. **Never prints key material** | file |
+| `pqprobe wireguard live [iface\|all] [--watch 150s]` | Running interfaces via `wg show dump`: PSK active per peer, handshake age, PSK **rotation** by hashing PSK samples, a rosenpass process or NetBird agent | root, `wg` |
+| `pqprobe local [--ssh-host H] [--sshd]` | Local `ssh` client: PQ KEX support and the effective `KexAlgorithms` order (`ssh -G`), PQ key types; OpenSSH / OpenSSL / Go / Tailscale versions against the releases that enable PQ; Tailscale hybrid handshakes per peer (experimental). With `--sshd`: the SSH server's effective configuration (`sshd -T`). macOS-aware fixes ([docs/local.md](docs/local.md)) | local tools (`--sshd`: usually root) |
+| `pqprobe explain [ID]` | What a result ID means, how to fix it (nginx, Go, OpenSSL, sshd snippets) and what the check cannot tell; no ID lists them all | none |
+
+Global flags (every command accepts them): `--format text|json|jsonl|csv|html` (`--json` is an alias for `--format json`), `-o FILE`, `--fail-on classical|partial|unknown|none`, `--policy default|cnsa`, `--timeout` (8 s; 15 s for STARTTLS targets), `--socks5 host:port` (or `ALL_PROXY`), `-v`.
+Probe flags:
+
+- `tls`, `ssh` and `scan`: `--profile quick|standard|thorough`, `--concurrency N`, `--retries N` (default 1), `--all-ips`.
+- `tls` and `scan` only: `--per-target N`, `--require hybrid|pq-only`, `--score`, `--sni NAME`, `--control-host H` (repeat or comma-separate; default `cloudflare.com,www.google.com`), `--no-control`, `--helo NAME`.
+- `ssh` and `scan`: `--known-hosts FILE` (default `~/.ssh/known_hosts` when it exists; `none` turns it off).
+- `--starttls PROTO` is on `tls`; `scan` takes the protocol in the target. `-i FILE` and `--nmap FILE` are on `scan`.
+- `local`: `--ssh-host H`, `--sshd`, `--sshd-config FILE`, `--sshd-match user=U,host=H,addr=A` (either of the last two implies `--sshd`).
+
+## Reading the results
+
+Statuses: `pass`, `fail`, `warn`, `info`, `unknown`. **`unknown` never counts as a pass**, and a timeout, reset or unreachable host is never reported as "missing". The raw error is printed next to every `unknown` and `fail` so the classification can be checked.
+
+Postures (one per target, key exchange only): `pq`, `partial` (PQ available but not preferred, only some peers, or a static WireGuard PSK), `classical`, `unknown`.
+
+Auth (one per TLS, SSH, sshd, WireGuard and Tailscale report; `auth=` in text, `auth` in JSON and CSV): `pq` (what a default client gets is post-quantum: a post-quantum chain end to end, or only post-quantum host keys), `pq-available` (a post-quantum option exists, such as an ML-DSA certificate for clients that ask, but default clients get classical), `classical`, `unknown`. Auth never changes the posture or an exit code: signatures cannot be attacked retroactively, so it is migration lead time, not harvest-now-decrypt-later. WireGuard and Tailscale are always `classical` (Curve25519 node keys).
+
+Evidence: every result says how it was established, strongest first: `completed_handshake` (the handshake or the signed SSH exchange verified), `server_key_share`, `hello_retry_request`, `advertised`, and for negatives `controlled_comparison` or `server_alert`. A refusal counts against a server only when a comparable handshake with the same server completed in the same run; timeouts, resets and unreachable hosts are always `unknown`. The text report shows the evidence on weak passes; `-v`, JSON, CSV and HTML show it on every result. Details: [docs/tls.md](docs/tls.md#inconclusive-is-not-negative).
+
+Exit codes: `0` ok, `1` error, `2` a posture hit the `--fail-on` threshold or a `--require` was not met, `3` could not confirm (a target was `unknown` while `--fail-on` is active, or a `--require` could not be decided; an unreachable host can never pass a gate silently). Thresholds: `classical`, `partial`, `unknown`, `none` (default, never fails). An interrupted scan says how many targets were probed and that the report is partial.
+
+```
+pqprobe --fail-on classical scan example.com:443 example.com:22      # CI gate on posture
+pqprobe --require hybrid --format html -o report.html scan -i targets.txt
+```
+
+## Output
+
+`--format text|json|jsonl|csv|html` (`--json` is short for `--format json`) and `-o FILE`. The HTML report is one self-contained file (inline CSS, no JavaScript, a `default-src 'none'` CSP). Text that a server controls (banners, certificate names, error strings) is cleaned of control, bidirectional and zero-width characters before any format is written, CSV cells are neutralised against formula injection, and what a server can make pqprobe hold in memory is bounded. Target syntax (`host[:port[:service]]`, URLs, `-i FILE`, `nmap -oX`), the formats and the hardening in detail: [docs/output.md](docs/output.md).
+
+## Documentation
+
+| Page | Covers |
+|---|---|
+| [docs/tls.md](docs/tls.md) | Probes and profiles, groups and code points, mode and fallback, when a refusal counts, STARTTLS, certificates, `--score`, `--require` |
+| [docs/ssh.md](docs/ssh.md) | KEXINIT, the confirming exchange, host-key verification (including ML-DSA), `known_hosts` |
+| [docs/wireguard.md](docs/wireguard.md) | PSK rules, Rosenpass and NetBird rotation, Tailscale |
+| [docs/local.md](docs/local.md) | `pqprobe local`, macOS notes, the `--sshd` audit |
+| [docs/output.md](docs/output.md) | Targets, formats, output hardening, resource bounds |
+| [docs/nsa-advisory.md](docs/nsa-advisory.md) | The NSA advisory of 2026-12-02, the advisory-only checks, `--policy cnsa` |
+| [docs/reference.md](docs/reference.md) | Minimum versions that enable PQ, glossary, sources |
+| [docs/development.md](docs/development.md) | Tests, OpenSSL/OpenSSH oracles, fuzzing, release builds |
+| [docs/labs/pq-wireguard-rosenpass.md](docs/labs/pq-wireguard-rosenpass.md) | Lab: WireGuard with a Rosenpass-rotated PSK |
+
+## Limits
+
+- It tests what the endpoint does for an unauthenticated client. For REALITY-style setups the TLS probe sees the camouflage target's behaviour, not the inner proxy handshake. `--sni` sets the name for IP targets and fronted setups.
+- Probes describe the network path from where pqprobe runs. HelloRetryRequest and large-ClientHello results can differ for clients on another path, and a TLS-intercepting network can fake refusals (the control endpoint exists to notice that).
+- `MLKEM512` and `X25519Kyber768Draft00` are probe-only: the evidence is a ServerHello with a share of the right size, not a completed handshake (see [Groups](docs/tls.md#groups)). The draft's share layout follows its draft text and was accepted by two live Cloudflare hosts; no other implementation was tested.
+- The SSL 3.0 hello carries no SNI, so on a server with several virtual hosts the answer may come from the default one.
+- The ML-DSA probe follows `draft-ietf-tls-mldsa` code points, which may change before the RFC: a server built against another draft would refuse it. Tested against OpenSSL 4.1.0 only (handshake, and the ML-DSA-65 CertificateVerify signature with Go 1.27's `crypto/mldsa`).
+- SSH: KEXINIT lists what the server **offers**, not what a given client negotiates. `mlkem1024nistp384-sha384` is unverified against a real server; `sntrup761x25519` is advertised-only; certificates and SHA-1 `ssh-rsa` host keys are not verified, nor ML-DSA ones in a build older than Go 1.27 (the result is `pass` with evidence `server_key_share`); the 10.6 name `ssh-mldsa44-ed25519` is implemented from the OpenSSH source but was tested only under the 10.5 name, which signs the same way. A KEX name containing `mlkem`, `sntrup`, `kyber` or `ntruprime` is recognized as PQ by its name; only the three ML-KEM hybrids in [docs/ssh.md](docs/ssh.md) are exchange-tested.
+- STARTTLS: the upgrade was checked against real servers for SMTP (`smtp.gmail.com:587`), IMAP (`imap.gmx.net:143`), POP3 (`pop.gmx.net:110`) and FTP (`test.rebex.net:21`), and the "server offers no upgrade" path against FTP (`ftp.gnu.org:21`, `AUTH TLS` answered 530) and PostgreSQL (`hh-pgsql-public.ebi.ac.uk:5432`, SSLRequest answered `N`). A PostgreSQL server that accepts the SSLRequest was tested only against local fake servers.
+- `wireguard live` needs root. It was run on Ubuntu 24.04 with kernel WireGuard and a running `rosenpass` whose peer was down, so rotation was not observed there; rotation itself is covered by tests and by the lab. The macOS Rosenpass hook was not run end to end.
+- The Tailscale check parses `tailscale status --json` for a `Protocol` value containing `pqh`. The 1.106.4 changelog entry (2026-12-03) names that value, but it has not been checked against a live node. Headscale is not checked.
+- Nothing here validates the *strength* of an implementation, only the negotiated algorithms.
+- Not a cryptographic inventory: no QUIC/HTTP3 or DTLS probes (both run their own TLS 1.3 handshakes), no firmware or hardware roots of trust, no crypto inside applications, containers or binaries, no Certificate Transparency.
+- TLS 1.2 has no standardized hybrid key exchange (RFC 10024 defines the hybrids for TLS 1.3), so a TLS 1.2-only server is classical whatever its cipher suites.
+- The large-ClientHello probe pads one classical hello; it does not test TCP segmentation or a ClientHello split across several records separately.
+- `known_hosts` matching follows ssh's rules for the file but not `CheckHostIP`, `GlobalKnownHostsFile` or host certificates.
+
+## Roadmap
+
+- CycloneDX CBOM export (schema not validated yet, so not shipped)
+- QUIC (HTTP/3) and DTLS 1.3 hybrid key-exchange probes
+- Merkle Tree Certificate detection once servers deploy them (Let's Encrypt's stated goal is general availability in early February 2027, per its 2026-12-03 post; a goal, not a commitment)
+- Subdomain discovery (CT logs)
+- Headscale and Tailscale PQ verification against live nodes
+- Exchange-testing `sntrup761x25519-sha512` (needs a pure-Go implementation of it)
+- Checking `mlkem1024nistp384-sha384` against a real server (the OpenSSH build tested here lacks it)
+
+## Related tools and credit
+
+- [pqcscan](https://www.helpnetsecurity.com/2025/07/14/pqcscan-open-source-post-quantum-cryptography-scanner/) (Anvil Secure; linked through Help Net Security's write-up): scans SSH and TLS servers for advertised PQC algorithms.
+- [KEMtrail](https://github.com/Nextron-Labs/KEMtrail) (Nextron Labs, Rust, Apache-2.0): active handshake probes for TLS, SMTP/IMAP/POP3 STARTTLS and SSH, with text, HTML, JSON, JSONL and CSV output, Nmap import and a `--require` gate. Its `thorough` profile also covers `MLKEM512` and `X25519Kyber768Draft00`.
+
+KEMtrail's documentation gave pqprobe these design ideas: the controlled-negative rule, evidence strength per result, the static-RSA TLS 1.2 probe, a stable-ID catalog with per-stack fixes (`pqprobe explain`), and the exit-code convention (1 error, 2 policy failure, 3 could not confirm). **No code was copied.** The probes that need hand-built ClientHellos (HelloRetryRequest, ML-DSA, pure ML-KEM, the two probe-only groups, large ClientHello) are implemented in pqprobe's own raw engine and checked against OpenSSL 4.1.0, an implementation neither tool wrote (the Kyber draft: two live Cloudflare hosts, since OpenSSL does not implement it). Two independent scanners are a useful cross-check: where they disagree, a packet capture decides.
+pqprobe also covers WireGuard (PSK and Rosenpass rotation) and the local machine, which KEMtrail's documentation does not list, and it has the `--score` rating.
+
+## Development
+
+```
+go vet ./... && go test -race ./...
+```
+
+Oracle tests against OpenSSL and OpenSSH, the fuzz targets and how releases are built: [docs/development.md](docs/development.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
