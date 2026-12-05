@@ -167,8 +167,7 @@ func (r *runner) firstHybrid() (uint16, bool) {
 // hybrid probe failed without any answer: the symptom of a device that drops
 // large ClientHello messages.
 func (r *runner) largeCHSuspected() bool {
-	ctrl, _ := r.goOut("ctrl")
-	if ctrl.state == nil {
+	if _, ok := r.smallBaseline(); !ok {
 		return false
 	}
 	for _, g := range Hybrids {
@@ -192,9 +191,26 @@ func (r *runner) phase3() {
 		}
 	}
 	if r.thorough() || r.largeCHSuspected() {
-		r.rawHS(rawBigCH, rawtls.Hello{Groups: []uint16{x}, Shares: []uint16{x}, PadTo: padTarget}, rawtls.Options{})
+		h, _ := r.smallBaseline()
+		h.PadTo = padTarget
+		r.rawHS(rawBigCH, h, rawtls.Options{})
 	}
 	r.wait()
+}
+
+// smallBaseline is the small classical ClientHello the server answered, which
+// the padded hello copies so that only the size differs: the X25519-only
+// control, or, for a server without X25519, the hello offering every
+// classical group (X25519 share, so the server may ask for another).
+func (r *runner) smallBaseline() (rawtls.Hello, bool) {
+	x := []uint16{rawtls.GroupX25519}
+	if ctrl, _ := r.goOut("ctrl"); ctrl.state != nil {
+		return rawtls.Hello{Groups: x, Shares: x}, true
+	}
+	if fb, ran := r.rawOut(rawFallback); ran && fb.answered() {
+		return rawtls.Hello{Groups: classicalGroups, Shares: x}, true
+	}
+	return rawtls.Hello{Groups: x, Shares: x}, false
 }
 
 // kexOutcome returns the outcome of the probe for one hybrid group. A default
@@ -260,7 +276,18 @@ func assemble(r *runner, rep *check.Report) {
 			"test the groups with an ML-DSA-capable client")
 	}
 
-	tls12Only := false
+	// oldMax is the server's highest version when it is shown to be below
+	// TLS 1.3: TLS 1.2 when a TLS 1.2 handshake completed and no TLS 1.3 one
+	// did, or an older version that a ServerHello named in answer to a newer
+	// hello. Hybrid groups need TLS 1.3, so such a server is classical.
+	var v11 legacyOutcome
+	v11Ran := false
+	if lo, ran := r.oldOut("v11"); ran {
+		v11, v11Ran = lo, true
+	}
+	oldMax := highestOld(tls13Seen, t12, []error{ctrl.err, t12.err, neg.err, rsa.err}, v11, v11Ran)
+	tls12Only := oldMax != 0
+	oldName := rawtls.VersionName(oldMax)
 	switch {
 	case okState != nil:
 		rep.Add(check.Result{ID: "TLS-13", Title: "TLS 1.3", Status: check.Pass,
@@ -269,10 +296,13 @@ func assemble(r *runner, rep *check.Report) {
 		rep.Add(check.Result{ID: "TLS-13", Title: "TLS 1.3", Status: check.Pass,
 			Detail: "TLS 1.3 handshake completed with a raw probe; the crypto/tls handshakes did not complete"})
 	case t12.state != nil:
-		tls12Only = true
 		rep.Add(check.Result{ID: "TLS-13", Title: "TLS 1.3", Status: check.Fail,
 			Detail: "server negotiated TLS 1.2 only; hybrid key exchange needs TLS 1.3",
 			Fix:    "Enable TLS 1.3 on the server."})
+	case tls12Only:
+		rep.Add(check.Result{ID: "TLS-13", Title: "TLS 1.3", Status: check.Fail, Evidence: check.EvidenceServerHello,
+			Detail: "the server's highest version is " + oldName + " (it answered a newer hello with a " + oldName + " ServerHello); hybrid key exchange needs TLS 1.3",
+			Fix:    "Enable TLS 1.3 (and TLS 1.2) on the server; RFC 8996 deprecates TLS 1.0 and 1.1."})
 	default:
 		rep.Add(check.Result{ID: "TLS-13", Title: "TLS 1.3", Status: check.Unknown,
 			Detail: "no TLS handshake completed (unreachable, filtered or not TLS)",
@@ -298,7 +328,10 @@ func assemble(r *runner, rep *check.Report) {
 			res.Status, res.Detail, res.Raw = check.Unknown, "not probed: no TLS answer from the server", ""
 			anyUnknown = true
 		case tls12Only:
-			res.Status, res.Detail, res.Fix, res.Evidence = check.Fail, "requires TLS 1.3, server is TLS 1.2 only", fixText, check.EvidenceHandshake
+			res.Status, res.Detail, res.Fix, res.Evidence = check.Fail, "requires TLS 1.3, the server's highest version is "+oldName, fixText, check.EvidenceHandshake
+			if t12.state == nil {
+				res.Evidence = check.EvidenceServerHello
+			}
 		case !attrib && rejected(oc.err):
 			// An alert only counts against a group when the same kind of
 			// ClientHello completed a TLS 1.3 handshake elsewhere on this server.
@@ -331,7 +364,7 @@ func assemble(r *runner, rep *check.Report) {
 		}
 		rep.Add(nsa)
 	}
-	for _, res := range tls12Results(t12, rsa, okState != nil) {
+	for _, res := range tls12Results(t12, rsa, okState != nil, oldMax) {
 		if res.ID == "TLS-12-RSA-KEX" && !rsaRan && res.Status == check.Unknown {
 			if r.quick() {
 				continue // not part of the quick profile
@@ -342,6 +375,10 @@ func assemble(r *runner, rep *check.Report) {
 	}
 
 	negRes, negHybrid := negotiated(neg, anyPass)
+	if tls12Only && neg.state == nil {
+		negRes.Status, negRes.Evidence = check.Info, check.EvidenceServerHello
+		negRes.Detail = "no TLS 1.3 handshake: the server's highest version is " + oldName
+	}
 	rep.Add(negRes)
 
 	// Pure ML-KEM groups: any of them makes the key exchange post-quantum.
@@ -403,7 +440,8 @@ func assemble(r *runner, rep *check.Report) {
 	}
 	if ro, ran := r.rawOut(rawBigCH); ran {
 		hy, hyRan := r.goOut(kexKey(Hybrids[0]))
-		rep.Add(largeCHResult(ctrl, ro, hy, hyRan))
+		_, baseline := r.smallBaseline()
+		rep.Add(largeCHResult(baseline, ro, hy, hyRan))
 	}
 	for _, l := range []struct {
 		id, key string

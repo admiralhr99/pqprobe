@@ -121,7 +121,7 @@ func pureResult(id string, g uint16, ro rawOutcome, tls13Seen, tls12Only bool) c
 	switch {
 	case tls12Only:
 		res.Status, res.Evidence, res.Raw = check.Info, check.EvidenceDerived, ""
-		res.Detail = "not supported: the server speaks TLS 1.2 only"
+		res.Detail = "not supported: the server has no TLS 1.3 (its highest version is older)"
 	case ro.accepted(g):
 		res.Status, res.Evidence = check.Pass, check.EvidenceHandshake
 		res.Detail = "accepted: the server Finished verified, so both sides derived the same secret from the " +
@@ -156,7 +156,7 @@ func kyberDraftResult(ro rawOutcome, tls13Seen, tls12Only bool) check.Result {
 	switch {
 	case tls12Only:
 		res.Status, res.Evidence, res.Raw = check.Info, check.EvidenceDerived, ""
-		res.Detail = "not supported: the server speaks TLS 1.2 only"
+		res.Detail = "not supported: the server has no TLS 1.3 (its highest version is older)"
 	case o != nil && o.TLS13() && o.Group == g && o.ShareErr == "":
 		res.Status, res.Evidence = check.Info, check.EvidenceKeyShare
 		res.Detail = fmt.Sprintf("accepted: the server selected the obsolete draft group and answered with a well-formed %d-byte share; "+
@@ -266,7 +266,7 @@ func mldsaResult(ro rawOutcome, tls13Seen, tls12Only bool) check.Result {
 	switch {
 	case tls12Only:
 		res.Status, res.Evidence, res.Raw = check.Info, check.EvidenceDerived, ""
-		res.Detail = "no ML-DSA certificate: the server speaks TLS 1.2 only, and ML-DSA authentication needs TLS 1.3"
+		res.Detail = "no ML-DSA certificate: the server has no TLS 1.3, and ML-DSA authentication needs it"
 	case ro.completed() && rawtls.SigIsPQ(o.SigScheme) && o.SigCheck == rawtls.SigCheckFailed:
 		res.Status, res.Evidence = check.Warn, check.EvidenceHandshake
 		res.Detail = "the server signed CertificateVerify with " + rawtls.SigName(o.SigScheme) +
@@ -299,7 +299,7 @@ func mldsaResult(ro rawOutcome, tls13Seen, tls12Only bool) check.Result {
 // classical hello padded past hybrid size, and the hybrid probe. Only one
 // property differs between the first two, so a failure of the padded one is
 // about size, not about post-quantum groups.
-func largeCHResult(ctrl outcome, big rawOutcome, hy outcome, hyRan bool) check.Result {
+func largeCHResult(baseline bool, big rawOutcome, hy outcome, hyRan bool) check.Result {
 	res := check.Result{ID: "TLS-LARGE-CH", Title: "Large ClientHello (hybrid-sized) handling", Evidence: check.EvidenceComparison, Raw: rawText(big)}
 	size := 0
 	if big.out != nil {
@@ -311,9 +311,9 @@ func largeCHResult(ctrl outcome, big rawOutcome, hy outcome, hyRan bool) check.R
 		size = padTarget
 	}
 	switch {
-	case ctrl.state == nil:
+	case !baseline:
 		res.Status, res.Evidence = check.Unknown, ""
-		res.Detail = "no baseline: the small classical ClientHello did not complete, so size cannot be compared"
+		res.Detail = "no baseline: no small classical ClientHello was answered, so size cannot be compared"
 	case answered:
 		res.Status = check.Pass
 		res.Detail = fmt.Sprintf("a classical ClientHello padded to %d bytes was answered", size)

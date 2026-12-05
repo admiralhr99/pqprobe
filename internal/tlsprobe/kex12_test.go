@@ -86,7 +86,7 @@ func TestTLS12ResultsPure(t *testing.T) {
 		{"unreachable is unknown", timeout, timeout, false, check.Unknown, false},
 	}
 	for _, c := range cases {
-		rs := tls12Results(c.t12, c.rsa, c.tls13)
+		rs := tls12Results(c.t12, c.rsa, c.tls13, 0)
 		got := find(rs, "TLS-12-RSA-KEX")
 		if got == nil || got.Status != c.want {
 			t.Errorf("%s: RSA-KEX = %+v, want %s", c.name, got, c.want)

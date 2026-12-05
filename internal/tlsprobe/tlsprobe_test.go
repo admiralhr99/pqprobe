@@ -3,12 +3,14 @@ package tlsprobe
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,6 +119,41 @@ func TestProbeTLS12Only(t *testing.T) {
 	}
 	if s := status(t, r, "TLS-13"); s != check.Fail {
 		t.Fatalf("TLS-13 = %s, want fail", s)
+	}
+}
+
+// A server whose highest version is TLS 1.0 answers newer hellos with a TLS
+// 1.0 ServerHello: that shows it has no TLS 1.3, so it is classical, not
+// unknown (found against tls-v1-0.badssl.com:1010).
+func TestProbeTLS10OnlyIsClassical(t *testing.T) {
+	r := probe(t, startServer(t, &tls.Config{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS10}))
+	if r.Posture != check.PostureClassical || r.Mode != check.ModeClassicalOnly {
+		t.Fatalf("posture %s mode %s: %+v", r.Posture, r.Mode, r.Results)
+	}
+	if res := r.Find("TLS-13"); res.Status != check.Fail || !strings.Contains(res.Detail, "highest version is TLS 1.0") {
+		t.Fatalf("%+v", res)
+	}
+	if s := status(t, r, "TLS-KEX-X25519MLKEM768"); s != check.Fail {
+		t.Fatalf("X25519MLKEM768 = %s", s)
+	}
+	if res := r.Find("TLS-12-RSA-KEX"); res.Status != check.Info || !strings.Contains(res.Detail, "TLS 1.0") {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestSelectedOldVersion(t *testing.T) {
+	for in, want := range map[string]uint16{
+		"tls: server selected unsupported protocol version 301":  tls.VersionTLS10,
+		"tls: server selected unsupported protocol version 302":  tls.VersionTLS11,
+		"tls: server selected unsupported protocol version 300":  0x0300,
+		"tls: server selected unsupported protocol version 303":  0,
+		"tls: server selected unsupported protocol version 7f1c": 0,
+		"remote error: tls: handshake failure":                   0,
+	} {
+		got, _ := selectedOldVersion(errors.New(in))
+		if got != want {
+			t.Errorf("%q: %x want %x", in, got, want)
+		}
 	}
 }
 
