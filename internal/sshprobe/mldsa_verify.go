@@ -1,5 +1,3 @@
-//go:build go1.27
-
 package sshprobe
 
 import (
@@ -8,9 +6,6 @@ import (
 	"errors"
 	"fmt"
 )
-
-// mldsaHostKeys is true when this build verifies ML-DSA host keys.
-const mldsaHostKeys = true
 
 func verifyComposite(mlPK, edPK, mPrime, mlSig, edSig []byte) error {
 	pub, err := mldsa.NewPublicKey(mldsa.MLDSA44(), mlPK)

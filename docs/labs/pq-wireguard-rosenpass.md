@@ -84,7 +84,7 @@ sudo pqprobe wireguard live <IFACE> --watch 150s
 pqprobe wireguard conf /etc/wireguard/<IFACE>.conf
 ```
 
-`wireguard live` rates the interface `pq` only when every PSK rotated during the watch and a `rosenpass` process (or NetBird agent) runs on the host and is not shown to feed other interfaces (it reads the interface from the daemon's `wireguard <dev> <peer>` arguments); a static PSK, or rotation from an unknown source, is `partial`. `wireguard conf` can only see the static PSK in the file, so its best rating is `partial`.
+`wireguard live` rates the interface `pq` only when every PSK rotated during the watch and a `rosenpass` process (or NetBird agent) runs on the host and names this interface and peer (it reads them from the daemon's `wireguard <dev> <peer>` arguments); a static PSK, or rotation from an unknown source, is `partial`. `wireguard conf` can only see the static PSK in the file, so its best rating is `partial`.
 
 Do not use `ping` as the test: many hardened servers set `net.ipv4.icmp_echo_ignore_all=1`. Check the egress IP (`curl https://ifconfig.me` through the tunnel) and the PSK hashes instead.
 

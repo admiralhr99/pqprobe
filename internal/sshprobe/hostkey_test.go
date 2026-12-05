@@ -115,7 +115,7 @@ func TestVerifyHostSignatureMalformedMLDSA(t *testing.T) {
 			t.Fatalf("%s: %v %v", name, res, err)
 		}
 	}
-	if offer, ok := offerHostKeyAlgs([]string{"ssh-ed25519", mldsaEd25519NameExp}); ok != true || (mldsaHostKeys && offer[0] != mldsaEd25519NameExp) {
+	if offer, ok := offerHostKeyAlgs([]string{"ssh-ed25519", mldsaEd25519NameExp}); ok != true || offer[0] != mldsaEd25519NameExp {
 		t.Fatalf("%v %v", offer, ok)
 	}
 }

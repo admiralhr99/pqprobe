@@ -190,12 +190,9 @@ func TestOpenSSLMLDSA(t *testing.T) {
 		if out.SigScheme != SigMLDSA65 || !out.KeyExchangeOK || len(out.Chain) != 1 {
 			t.Fatalf("scheme %s ok=%v chain=%d alert=%v violation=%q", SigName(out.SigScheme), out.KeyExchangeOK, len(out.Chain), out.Alert, out.Violation)
 		}
-		// OpenSSL's ML-DSA CertificateVerify, checked with Go's crypto/mldsa
-		// where the build has it: an independent check of the content layout.
-		want := SigCheckUnsupported
-		if MLDSAVerifier {
-			want = SigCheckVerified
-		}
+		// OpenSSL's ML-DSA CertificateVerify, checked with Go's crypto/mldsa:
+		// an independent check of the content layout.
+		want := SigCheckVerified
 		if out.SigCheck != want {
 			t.Fatalf("CertificateVerify check %q (%s), want %q", out.SigCheck, out.SigCheckErr, want)
 		}

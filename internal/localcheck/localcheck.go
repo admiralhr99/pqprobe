@@ -342,12 +342,16 @@ func Tailscale(ctx context.Context, run sysrun.Runner) *check.Report {
 	}
 	// Tailscale's ML-KEM step covers key exchange only; node keys stay Curve25519.
 	rep.Auth = check.AuthClassical
-	hybrid, other, classicalPeers := tailscaleProtocols(doc)
+	hybrid, other, classicalPeers, offline := tailscaleProtocols(doc)
+	offlineNote := ""
+	if offline > 0 {
+		offlineNote = "; " + strconv.Itoa(offline) + " offline peer(s) not rated (their label is not current)"
+	}
 	switch {
 	case hybrid > 0 && other == 0:
 		rep.Posture = check.PosturePQ
 		rep.Add(check.Result{ID: "TS-PROTOCOL", Title: "Tailscale hybrid-PQ handshakes (experimental)", Status: check.Pass,
-			Detail: strconv.Itoa(hybrid) + " connection(s) report wg-v1-ts-pqh-v1 (ML-KEM-768)", Evidence: check.EvidenceObserved})
+			Detail: strconv.Itoa(hybrid) + " connection(s) report a pqh protocol (ML-KEM-768)" + offlineNote, Evidence: check.EvidenceObserved})
 	case hybrid > 0:
 		rep.Posture = check.PosturePartial
 		d := strconv.Itoa(hybrid) + " hybrid, " + strconv.Itoa(other) + " classical connection(s)"
@@ -355,10 +359,18 @@ func Tailscale(ctx context.Context, run sysrun.Runner) *check.Report {
 			d += "; classical (fell back to the standard WireGuard handshake): " + strings.Join(classicalPeers, ", ")
 		}
 		rep.Add(check.Result{ID: "TS-PROTOCOL", Title: "Tailscale hybrid-PQ handshakes (experimental)", Status: check.Warn,
-			Detail: d, Fix: "Upgrade the remaining peers to Tailscale >= 1.106.3.", Evidence: check.EvidenceObserved})
+			Detail: d + offlineNote, Fix: "Upgrade the remaining peers to Tailscale >= 1.106.3.", Evidence: check.EvidenceObserved})
+	case other > 0:
+		rep.Posture = check.PostureClassical
+		d := strconv.Itoa(other) + " connection(s) report a protocol label, none of them hybrid (pqh)"
+		if len(classicalPeers) > 0 {
+			d += ": " + strings.Join(classicalPeers, ", ")
+		}
+		rep.Add(check.Result{ID: "TS-PROTOCOL", Title: "Tailscale hybrid-PQ handshakes (experimental)", Status: check.Warn,
+			Detail: d + offlineNote, Fix: "Tailscale >= 1.106.3 on both ends of each connection.", Evidence: check.EvidenceObserved})
 	default:
 		rep.Add(check.Result{ID: "TS-PROTOCOL", Title: "Tailscale hybrid-PQ handshakes (experimental)", Status: check.Info,
-			Detail: "no Protocol label found; the label needs Tailscale >= 1.106.4 and an active peer connection (field named in the 1.106.4 changelog, not yet checked against a live node)"})
+			Detail: "no Protocol label found on an online peer; the label needs Tailscale >= 1.106.4 and an active peer connection (field named in the 1.106.4 changelog, not yet checked against a live node)" + offlineNote})
 	}
 	return rep
 }
@@ -367,10 +379,12 @@ func Tailscale(ctx context.Context, run sysrun.Runner) *check.Report {
 const maxNamedPeers = 10
 
 // tailscaleProtocols counts hybrid and classical connections from the status
-// JSON. Peers under "Peer" are named (HostName, else DNSName) so a fallback
-// can be traced to a node; a Protocol value elsewhere in the document is
-// counted without a name.
-func tailscaleProtocols(doc any) (hybrid, other int, classical []string) {
+// JSON. Peers under "Peer" are named (HostName, else DNSName) with the label
+// they report, so a fallback can be traced to a node; a peer marked
+// "Online": false is counted apart and not rated, since its label is not
+// current. A Protocol value elsewhere in the document is counted without a
+// name.
+func tailscaleProtocols(doc any) (hybrid, other int, classical []string, offline int) {
 	named := false
 	if m, ok := doc.(map[string]any); ok {
 		if peers, ok := m["Peer"].(map[string]any); ok {
@@ -389,6 +403,10 @@ func tailscaleProtocols(doc any) (hybrid, other int, classical []string) {
 					continue
 				}
 				named = true
+				if on, ok := p["Online"].(bool); ok && !on {
+					offline++
+					continue
+				}
 				if strings.Contains(proto, "pqh") {
 					hybrid++
 					continue
@@ -402,13 +420,13 @@ func tailscaleProtocols(doc any) (hybrid, other int, classical []string) {
 					name = k
 				}
 				if len(classical) < maxNamedPeers {
-					classical = append(classical, name)
+					classical = append(classical, name+" ("+proto+")")
 				}
 			}
 		}
 	}
 	if named {
-		return hybrid, other, classical
+		return hybrid, other, classical, offline
 	}
 	var protos []string
 	collect(doc, "Protocol", &protos)
@@ -419,7 +437,7 @@ func tailscaleProtocols(doc any) (hybrid, other int, classical []string) {
 			other++
 		}
 	}
-	return hybrid, other, nil
+	return hybrid, other, nil, 0
 }
 
 func collect(v any, key string, out *[]string) {

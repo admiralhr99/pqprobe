@@ -1,5 +1,3 @@
-//go:build go1.27
-
 package rawtls
 
 import (
@@ -7,12 +5,8 @@ import (
 	"fmt"
 )
 
-// MLDSAVerifier is true when this build can verify ML-DSA signatures.
-const MLDSAVerifier = true
-
 // verifyMLDSA checks a pure ML-DSA CertificateVerify signature (empty
-// context, draft-ietf-tls-mldsa). crypto/mldsa and ML-DSA keys in
-// crypto/x509 arrived in Go 1.27; older builds use certverify_nomldsa.go.
+// context, draft-ietf-tls-mldsa) with crypto/mldsa (Go 1.27).
 func verifyMLDSA(pub any, scheme uint16, content, sig []byte) error {
 	k, ok := pub.(*mldsa.PublicKey)
 	if !ok {

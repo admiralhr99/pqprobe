@@ -18,7 +18,7 @@ import (
 type LivePeer struct {
 	Iface     string
 	PublicKey string
-	PSKHash   string // sha256 prefix of the PSK; the PSK itself is never kept
+	PSKHash   string // SHA-256 of the PSK, to see it change; the PSK itself is never kept
 	HasPSK    bool
 	// PSKWeak says why the PSK is not a separate secret (it equals a key);
 	// PSKPattern says why it does not look random. Both are empty for a
@@ -71,7 +71,7 @@ func ParseDump(out []byte, all bool) ([]LivePeer, error) {
 		if psk := f[off+1]; psk != "(none)" && psk != "" {
 			p.HasPSK = true
 			h := sha256.Sum256([]byte(psk))
-			p.PSKHash = hex.EncodeToString(h[:4])
+			p.PSKHash = hex.EncodeToString(h[:])
 			if b, err := base64.StdEncoding.DecodeString(psk); err == nil && len(b) == 32 {
 				var pub [][]byte
 				if k, err := base64.StdEncoding.DecodeString(p.PublicKey); err == nil {
@@ -245,14 +245,15 @@ func Live(ctx context.Context, run sysrun.Runner, o LiveOptions) *check.Report {
 	case rep.Posture == check.PosturePartial && withPSK == len(peers) && rotated == withPSK && !src.lookedUp:
 		rep.Note("Every PSK rotated, but pgrep could not run, so no rosenpass or NetBird process could be looked for; the source of the keys is unknown and the posture stays partial.")
 	case rep.Posture == check.PosturePartial && withPSK == len(peers) && rotated == withPSK:
-		rep.Note("Every PSK rotated, but " + strings.Join(tieLines, "; ") + ", so the source of the keys is unknown and the posture stays partial.")
-	case rep.Posture == check.PosturePQ && weakest == tieUnproven:
-		rep.Note("pq rests on the observed rotation and a running PSK-exchange process that pqprobe could not tie to the interface (" +
-			strings.Join(tieLines, "; ") + "); a script that runs `wg set` next to an idle rosenpass would look the same.")
+		n := "Every PSK rotated, but " + strings.Join(tieLines, "; ") + ", so the source of the keys is unknown and the posture stays partial."
+		if weakest == tieUnproven {
+			n += " Run as root so pqprobe can read the process's command line and config."
+		}
+		rep.Note(n)
 	case rep.Posture == check.PosturePQ:
-		rep.Note("Rotation observed, and " + strings.Join(tieLines, "; ") + ". That ties the process to the interface; it does not prove the PSK values come from it.")
+		rep.Note("Rotation observed, and " + strings.Join(tieLines, "; ") + ". That ties the PSK exchange to every peer; it does not prove the PSK values come from it.")
 	}
-	rep.Note("The PSK value is never printed or stored; rotation is detected from a hash prefix.")
+	rep.Note("The PSK value is never printed or written anywhere; rotation is detected by comparing its SHA-256 hash between readings.")
 	return rep
 }
 
