@@ -17,18 +17,13 @@ import (
 // verifiableHostKeyAlgs are the host-key signature algorithms pqprobe checks,
 // in the order it offers them: the server signs the exchange hash with the
 // first of these it has a key for. The post-quantum ML-DSA-44/Ed25519
-// composite comes first when the build can verify it (Go 1.27 and later).
-var verifiableHostKeyAlgs = func() []string {
-	algs := []string{
-		"ssh-ed25519",
-		"ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
-		"rsa-sha2-512", "rsa-sha2-256",
-	}
-	if mldsaHostKeys {
-		algs = append([]string{mldsaEd25519Name, mldsaEd25519NameExp}, algs...)
-	}
-	return algs
-}()
+// composite comes first, so a server that has it proves it.
+var verifiableHostKeyAlgs = []string{
+	mldsaEd25519Name, mldsaEd25519NameExp,
+	"ssh-ed25519",
+	"ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+	"rsa-sha2-512", "rsa-sha2-256",
+}
 
 // offerHostKeyAlgs picks the host-key algorithms to put in pqprobe's KEXINIT:
 // the verifiable ones the server lists. When none overlap it offers the
@@ -107,11 +102,7 @@ func verifyHostSignature(hostKey, sig, h []byte) (hostKeyInfo, sigCheck, error) 
 		if sigAlg != keyType {
 			return info, sigInvalid, fmt.Errorf("signature is %q, not a %s signature", info.Alg, keyType)
 		}
-		err := verifyMLDSAEd25519(pk, h, sigData)
-		switch {
-		case errors.Is(err, errNoMLDSA):
-			return info, sigUnsupported, nil
-		case err != nil:
+		if err := verifyMLDSAEd25519(pk, h, sigData); err != nil {
 			return info, sigInvalid, fmt.Errorf("%s signature over the exchange hash: %w", keyType, err)
 		}
 		return info, sigVerified, nil

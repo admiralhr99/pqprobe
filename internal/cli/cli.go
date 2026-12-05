@@ -164,7 +164,7 @@ active, or a --require could not be decided).`,
 	f.BoolVar(&a.o.json, "json", false, "alias for --format json")
 	f.StringVarP(&a.o.output, "output", "o", "", "write the report to FILE (mode 0600) instead of stdout")
 	f.StringVar(&a.o.socks5, "socks5", "", "dial through a SOCKS5 proxy (host:port); default honours ALL_PROXY")
-	f.DurationVar(&a.o.timeout, "timeout", defaultTimeout, "per-handshake timeout (STARTTLS targets: 15s unless set)")
+	f.DurationVar(&a.o.timeout, "timeout", defaultTimeout, "timeout for each connection, including its handshake (STARTTLS targets: 15s unless set)")
 	f.StringVar(&a.o.failOn, "fail-on", "none", "exit 2 when a posture is at or below: classical|partial|unknown|none")
 	f.StringVar(&a.o.policy, "policy", "default", "default|cnsa: cnsa turns the NSA-advisory results into warnings and caps a pq posture at partial")
 	f.BoolVarP(&a.o.verbose, "verbose", "v", false, "show raw errors and debug logs")
@@ -259,7 +259,7 @@ func (a *app) probeFlags(c *cobra.Command, tls bool) {
 	f := c.Flags()
 	f.StringVar(&a.o.profile, "profile", "standard", "how much to probe: quick|standard|thorough")
 	f.IntVar(&a.o.concurrency, "concurrency", defaultConcurrency, "targets probed at the same time")
-	f.IntVar(&a.o.retries, "retries", defaultRetries, "extra attempts after a timeout, reset or early close (an alert or a refusal is never retried)")
+	f.IntVar(&a.o.retries, "retries", defaultRetries, "extra attempts after a timeout, reset or early close: 1 means up to 2 connections per probe (an alert or a refusal is never retried)")
 	if tls {
 		f.IntVar(&a.o.perTarget, "per-target", 0, "handshakes open at once against one target (default 8; 2 for STARTTLS)")
 		f.StringVar(&a.o.require, "require", "", "gate: hybrid|pq-only; exit 2 when a TLS target does not meet it, 3 when that cannot be decided")

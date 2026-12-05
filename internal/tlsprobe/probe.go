@@ -345,7 +345,7 @@ func assemble(r *runner, rep *check.Report) {
 	rep.Add(negRes)
 
 	// Pure ML-KEM groups: any of them makes the key exchange post-quantum.
-	purePass := false
+	purePass, completedPure := false, false
 	var pureResults []check.Result
 	for _, p := range []struct {
 		id, key string
@@ -362,6 +362,7 @@ func assemble(r *runner, rep *check.Report) {
 		res := pureResult(p.id, p.group, ro, attrib, tls12Only)
 		if res.Status == check.Pass {
 			purePass = true
+			completedPure = completedPure || res.Evidence == check.EvidenceHandshake
 			if pqGroup == 0 {
 				pqGroup = p.group
 			}
@@ -370,6 +371,10 @@ func assemble(r *runner, rep *check.Report) {
 	}
 
 	posture := decidePosture(anyPass || purePass, negHybrid, neg.state == nil, tls12Only, tls13Seen, anyUnknown)
+	if purePass && !anyPass && !completedPure && posture != check.PostureUnknown {
+		rep.Note("The post-quantum rating rests only on a probe-only group (MLKEM512): the server selected it and sent a share of the right size, " +
+			"but no handshake with it was completed (evidence server_key_share, not completed_handshake).")
+	}
 	confirm, confirmRan := r.rawOut(rawFallback)
 	fallback, fbDetail := fallbackOf(ctrl, t12, confirm, confirmRan, attrib, tls12Only)
 	mode := decideMode(posture, anyPass, purePass, negHybrid, neg.state == nil, fallback)

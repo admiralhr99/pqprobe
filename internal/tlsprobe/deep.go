@@ -278,7 +278,7 @@ func mldsaResult(ro rawOutcome, tls13Seen, tls12Only bool) check.Result {
 		if o.SigCheck == rawtls.SigCheckVerified {
 			res.Detail += "; the CertificateVerify signature verified with the certificate's ML-DSA key"
 		} else {
-			res.Detail += "; the CertificateVerify signature was not verified (" + o.SigCheckErr + "; ML-DSA needs a pqprobe built with Go 1.27 or later)"
+			res.Detail += "; the CertificateVerify signature was not verified (" + o.SigCheckErr + ")"
 		}
 		if len(o.Chain) > 0 {
 			res.Detail += "; chain: " + certinfo.Analyze(o.Chain, certinfo.Options{}).Describe()
@@ -384,6 +384,9 @@ func legacyResult(id string, version uint16, lo legacyOutcome) check.Result {
 		res.Status, res.Detail = check.Unknown, "not probed"
 	default:
 		res.Status, res.Detail = check.Unknown, "inconclusive (timeout, reset or no TLS reply); not counted as refused"
+	}
+	if version == rawtls.VersionSSL30 && (accepted || refused) {
+		res.Detail += "; an SSL 3.0 hello carries no server name, so on a server with several virtual hosts this is the default host's answer"
 	}
 	return res
 }

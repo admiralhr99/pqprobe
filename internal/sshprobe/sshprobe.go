@@ -97,8 +97,8 @@ func readPacket(r *bufio.Reader) ([]byte, error) {
 		return nil, fmt.Errorf("reading packet body: %w", err)
 	}
 	pad := int(buf[0])
-	if 1+pad > len(buf) {
-		return nil, fmt.Errorf("bad padding length")
+	if pad < 4 || 1+pad > len(buf) {
+		return nil, fmt.Errorf("bad padding length %d (RFC 4253 asks for 4 to 255 bytes within the packet)", pad)
 	}
 	return buf[1 : len(buf)-pad], nil
 }

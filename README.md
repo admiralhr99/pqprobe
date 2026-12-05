@@ -33,9 +33,9 @@ summary: 1 pq, 0 partial, 0 classical, 0 unknown
 CGO_ENABLED=0 go install github.com/admiralhr99/pqprobe/cmd/pqprobe@latest
 ```
 
-Needs Go 1.26.10 or later (with an older `go` and the default `GOTOOLCHAIN=auto`, the go command downloads 1.26.10 itself). Built with Go 1.27 or later, pqprobe also verifies ML-DSA signatures (TLS CertificateVerify, certificate chains, SSH `ssh-mldsa44-ed25519` host keys); `GOTOOLCHAIN=go1.27.4 go install ...` gets that from any Go 1.21+. `CGO_ENABLED=0` gives the static binary; without it a Linux build links the system resolver. `pqprobe --version` prints the module version it was installed at.
+Needs Go 1.27.4 or later; with an older `go` (1.21 and later) the default `GOTOOLCHAIN=auto` makes the go command download it. Go 1.27 brings the ML-DSA verifier pqprobe uses for TLS CertificateVerify, certificate chains and SSH `ssh-mldsa44-ed25519` host keys, so every build verifies them. `CGO_ENABLED=0` gives the static binary; without it a Linux build links the system resolver. `pqprobe --version` prints the module version it was installed at.
 
-Prebuilt binaries for Linux, macOS (amd64, arm64) and Windows (amd64) are on the [Releases](https://github.com/admiralhr99/pqprobe/releases) page, built with Go 1.27 (ML-DSA verification included). Each release has a `SHA256SUMS` file and a GitHub build provenance attestation:
+Prebuilt binaries for Linux, macOS (amd64, arm64) and Windows (amd64) are on the [Releases](https://github.com/admiralhr99/pqprobe/releases) page. Each release has a `SHA256SUMS` file and a GitHub build provenance attestation:
 
 ```
 sha256sum -c SHA256SUMS --ignore-missing
@@ -70,10 +70,10 @@ pqprobe explain TLS-MODE                        # what a result means and how to
 | `pqprobe local [--ssh-host H] [--sshd]` | Local `ssh` client: PQ KEX support and the effective `KexAlgorithms` order (`ssh -G`), PQ key types; OpenSSH / OpenSSL / Go / Tailscale versions against the releases that enable PQ; Tailscale hybrid handshakes per peer (experimental). With `--sshd`: the SSH server's effective configuration (`sshd -T`). macOS-aware fixes ([docs/local.md](docs/local.md)) | local tools (`--sshd`: usually root) |
 | `pqprobe explain [ID]` | What a result ID means, how to fix it (nginx, Go, OpenSSL, sshd snippets) and what the check cannot tell; no ID lists them all | none |
 
-Global flags (every command accepts them): `--format text|json|jsonl|csv|html` (`--json` is an alias for `--format json`), `-o FILE`, `--fail-on classical|partial|unknown|none`, `--policy default|cnsa`, `--timeout` (8 s; 15 s for STARTTLS targets), `--socks5 host:port` (or `ALL_PROXY`), `-v`.
+Global flags (every command accepts them): `--format text|json|jsonl|csv|html` (`--json` is an alias for `--format json`), `-o FILE`, `--fail-on classical|partial|unknown|none`, `--policy default|cnsa`, `--timeout` (per connection attempt, dial and handshake included; 8 s, 15 s for STARTTLS targets), `--socks5 host:port` (or `ALL_PROXY`), `-v`.
 Probe flags:
 
-- `tls`, `ssh` and `scan`: `--profile quick|standard|thorough`, `--concurrency N`, `--retries N` (default 1), `--all-ips`.
+- `tls`, `ssh` and `scan`: `--profile quick|standard|thorough`, `--concurrency N`, `--retries N` (extra attempts after a timeout, reset or early close; default 1, so up to 2 connections per probe), `--all-ips`.
 - `tls` and `scan` only: `--per-target N`, `--require hybrid|pq-only`, `--score`, `--sni NAME`, `--control-host H` (repeat or comma-separate; default `cloudflare.com,www.google.com`), `--no-control`, `--helo NAME`.
 - `ssh` and `scan`: `--known-hosts FILE` (default `~/.ssh/known_hosts` when it exists; `none` turns it off).
 - `--starttls PROTO` is on `tls`; `scan` takes the protocol in the target. `-i FILE` and `--nmap FILE` are on `scan`.
@@ -121,14 +121,14 @@ pqprobe --require hybrid --format html -o report.html scan -i targets.txt
 - `MLKEM512` and `X25519Kyber768Draft00` are probe-only: the evidence is a ServerHello with a share of the right size, not a completed handshake (see [Groups](docs/tls.md#groups)). The draft's share layout follows its draft text and was accepted by two live Cloudflare hosts; no other implementation was tested.
 - The SSL 3.0 hello carries no SNI, so on a server with several virtual hosts the answer may come from the default one.
 - The ML-DSA probe follows `draft-ietf-tls-mldsa` code points, which may change before the RFC: a server built against another draft would refuse it. Tested against OpenSSL 4.1.0 only (handshake, and the ML-DSA-65 CertificateVerify signature with Go 1.27's `crypto/mldsa`).
-- SSH: KEXINIT lists what the server **offers**, not what a given client negotiates. `mlkem1024nistp384-sha384` is unverified against a real server; `sntrup761x25519` is advertised-only; certificates and SHA-1 `ssh-rsa` host keys are not verified, nor ML-DSA ones in a build older than Go 1.27 (the result is `pass` with evidence `server_key_share`); ML-DSA host keys are verified against OpenSSH 10.5p1 (`@openssh.com` name) and, in the CI interop job, the current Homebrew OpenSSH (10.6p2 at the time of writing, plain name). A KEX name containing `mlkem`, `sntrup`, `kyber` or `ntruprime` is recognized as PQ by its name; only the three ML-KEM hybrids in [docs/ssh.md](docs/ssh.md) are exchange-tested.
-- STARTTLS: the upgrade was checked against real servers for SMTP (`smtp.gmail.com:587`), IMAP (`imap.gmx.net:143`), POP3 (`pop.gmx.net:110`) and FTP (`test.rebex.net:21`), and the "server offers no upgrade" path against FTP (`ftp.gnu.org:21`, `AUTH TLS` answered 530) and PostgreSQL (`hh-pgsql-public.ebi.ac.uk:5432`, SSLRequest answered `N`). A PostgreSQL server that accepts the SSLRequest was tested only against local fake servers.
-- `wireguard live` needs root. It was run on Ubuntu 24.04 with kernel WireGuard and a running `rosenpass` whose peer was down, so rotation was not observed there; rotation itself is covered by tests and by the lab. The macOS Rosenpass hook was not run end to end, and the NetBird status check has not met a live NetBird node.
-- The Tailscale check parses `tailscale status --json` for a `Protocol` value containing `pqh`. The 1.106.4 changelog entry (2026-12-03) names that value, but it has not been checked against a live node. Headscale is not checked.
+- SSH: KEXINIT lists what the server **offers**, not what a given client negotiates. `mlkem1024nistp384-sha384` is unverified against a real server; `sntrup761x25519` is advertised-only; certificates and SHA-1 `ssh-rsa` host keys are not verified (the result is `pass` with evidence `server_key_share`). A KEX name containing `mlkem`, `sntrup`, `kyber` or `ntruprime` is recognized as PQ by its name; only the three ML-KEM hybrids in [docs/ssh.md](docs/ssh.md) are exchange-tested.
+- STARTTLS: checked against a few public SMTP, IMAP, POP3, FTP and PostgreSQL servers ([docs/tls.md](docs/tls.md#starttls)); a PostgreSQL server that accepts the SSLRequest only against local fake servers.
+- `wireguard live` needs root. Rotation is covered by tests and the lab ([docs/wireguard.md](docs/wireguard.md)); the NetBird status check has not met a live NetBird node.
+- The Tailscale check reads the `Protocol` label that Tailscale's 1.106.4 changelog names; it has not been checked against a live node, and Headscale is not checked.
 - Nothing here validates the *strength* of an implementation, only the negotiated algorithms.
 - Not a cryptographic inventory: no QUIC/HTTP3 or DTLS probes (both run their own TLS 1.3 handshakes), no firmware or hardware roots of trust, no crypto inside applications, containers or binaries, no Certificate Transparency.
 - TLS 1.2 has no standardized hybrid key exchange (RFC 10024 defines the hybrids for TLS 1.3), so a TLS 1.2-only server is classical whatever its cipher suites.
-- The large-ClientHello probe pads one classical hello; it does not test TCP segmentation or a ClientHello split across several records separately.
+- The large-ClientHello probe pads one classical hello; it does not test a ClientHello split across several TLS records or TCP segments.
 - `known_hosts` matching follows ssh's rules for the file but not `CheckHostIP`, `GlobalKnownHostsFile` or host certificates.
 
 ## Roadmap
@@ -139,7 +139,8 @@ pqprobe --require hybrid --format html -o report.html scan -i targets.txt
 - Subdomain discovery (CT logs)
 - Headscale and Tailscale PQ verification against live nodes
 - Exchange-testing `sntrup761x25519-sha512` (needs a pure-Go implementation of it)
-- Checking `mlkem1024nistp384-sha384` against a real server (the OpenSSH build tested here lacks it)
+- Checking `mlkem1024nistp384-sha384` against a real server (the OpenSSH builds tested here lack it)
+- A ClientHello split across several TLS records, for middleboxes that reassemble only one
 
 ## Related tools and credit
 

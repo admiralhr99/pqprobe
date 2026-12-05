@@ -125,11 +125,13 @@ func rotatingRun(daemon string) fakeRun {
 	}
 }
 
-func TestLiveRotationWithDaemonIsPQ(t *testing.T) {
+// A rosenpass or netbird process whose targets cannot be read does not tie
+// the rotation to the interface: partial, with a note saying why.
+func TestLiveRotationWithUntiedDaemonIsPartial(t *testing.T) {
 	for _, daemon := range []string{"rosenpass", "netbird"} {
 		r := Live(context.Background(), rotatingRun(daemon), LiveOptions{Watch: 60 * time.Millisecond, Interval: 5 * time.Millisecond})
-		if r.Posture != check.PosturePQ {
-			t.Fatalf("%s: posture %s %+v", daemon, r.Posture, r.Results)
+		if r.Posture != check.PosturePartial || !strings.Contains(strings.Join(r.Notes, " "), "could not tie") {
+			t.Fatalf("%s: posture %s %v", daemon, r.Posture, r.Notes)
 		}
 		if rd := r.Find("WG-ROSENPASS"); rd == nil || !strings.Contains(strings.ToLower(rd.Detail), daemon) {
 			t.Fatalf("%s: %+v", daemon, rd)

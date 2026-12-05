@@ -231,3 +231,21 @@ func TestProbeUnreachableIsUnknown(t *testing.T) {
 		t.Fatalf("posture %s", r.Posture)
 	}
 }
+
+// RFC 4253 section 6: at least four bytes of random padding.
+func TestReadPacketRejectsShortPadding(t *testing.T) {
+	payload := []byte{20, 1, 2, 3}
+	var b bytes.Buffer
+	var n [4]byte
+	binary.BigEndian.PutUint32(n[:], uint32(1+len(payload)+3))
+	b.Write(n[:])
+	b.WriteByte(3)
+	b.Write(payload)
+	b.Write(make([]byte, 3))
+	if _, err := readPacket(bufio.NewReader(&b)); err == nil || !strings.Contains(err.Error(), "padding") {
+		t.Fatalf("3 bytes of padding accepted: %v", err)
+	}
+	if p, err := readPacket(bufio.NewReader(bytes.NewReader(packet(payload)))); err != nil || !bytes.Equal(p, payload) {
+		t.Fatalf("%x %v", p, err)
+	}
+}

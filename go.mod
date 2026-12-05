@@ -1,6 +1,6 @@
 module github.com/admiralhr99/pqprobe
 
-go 1.26.10
+go 1.27.4
 
 require (
 	github.com/rs/zerolog v1.35.1

@@ -28,11 +28,9 @@ func TestMLDSAEd25519RejectsBadLengths(t *testing.T) {
 	}
 }
 
-// Against OpenSSH 10.5p1: an ssh-mldsa44-ed25519@openssh.com host key made
-// by ssh-keygen. Built with Go 1.27 or later pqprobe offers the algorithm and
-// verifies OpenSSH's composite signature over the exchange hash; an older
-// build offers it only because the server has nothing else, and reports the
-// reply as unverified.
+// Against OpenSSH (10.5p1 locally, the current Homebrew release in CI): an
+// ML-DSA-44/Ed25519 host key made by ssh-keygen. pqprobe offers the algorithm
+// first and verifies OpenSSH's composite signature over the exchange hash.
 func TestOracleMLDSAHostKey(t *testing.T) {
 	sshd, keygen := oracleTools(t)
 	key := filepath.Join(t.TempDir(), "ssh_host_mldsa44_ed25519_key")
@@ -49,10 +47,7 @@ func TestOracleMLDSAHostKey(t *testing.T) {
 		t.Skip(why)
 	}
 	ex := runExchange(context.Background(), oracleOpts(port), hybridMethods[0], nil)
-	want := OutcomeReply
-	if mldsaHostKeys {
-		want = OutcomeVerified
-	}
+	want := OutcomeVerified
 	if ex.outcome != want || ex.hostKey.Type != keyType || ex.hostKey.Alg != keyType {
 		t.Fatalf("outcome %s (want %s), host key %+v, detail %q raw %q", ex.outcome, want, ex.hostKey, ex.detail, ex.raw)
 	}
@@ -63,11 +58,11 @@ func TestOracleMLDSAHostKey(t *testing.T) {
 	if rep.Auth != check.AuthPQ {
 		t.Fatalf("only a PQ host key is offered: auth %s", rep.Auth)
 	}
-	if hk := rep.Find("SSH-HOSTKEY-PQ"); mldsaHostKeys && (hk.Evidence != check.EvidenceHandshake || !strings.Contains(hk.Detail, "observed")) {
+	if hk := rep.Find("SSH-HOSTKEY-PQ"); hk.Evidence != check.EvidenceHandshake || !strings.Contains(hk.Detail, "observed") {
 		t.Fatalf("verified PQ host key not marked as observed: %+v", hk)
 	}
 	for _, r := range rep.Results {
-		if r.ID == "SSH-KEX-CONFIRMED" && r.Subject == "mlkem768x25519-sha256" && mldsaHostKeys &&
+		if r.ID == "SSH-KEX-CONFIRMED" && r.Subject == "mlkem768x25519-sha256" &&
 			(r.Status != check.Pass || r.Evidence != check.EvidenceHandshake || !strings.Contains(r.Detail, keyType)) {
 			t.Fatalf("%+v", r)
 		}

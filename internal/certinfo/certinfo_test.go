@@ -232,37 +232,20 @@ func TestVerifyAgainstRoots(t *testing.T) {
 		t.Fatal("trust was checked without Verify")
 	}
 
-	// A self-signed ML-DSA certificate that is not a root: where crypto/x509
-	// cannot verify ML-DSA (before Go 1.27) the chain stays unchecked rather than
-	// untrusted; where it can, it is checked and untrusted.
+	// A self-signed ML-DSA certificate that is not a root: checked and untrusted.
 	c = Analyze([][]byte{readDER(t, "ml-dsa-65.der")}, Options{Verify: true, Roots: pool})
-	if x509VerifiesMLDSA(t) {
-		if !c.TrustChecked || c.Trusted || c.TrustErr == "" {
-			t.Fatalf("ML-DSA chain (x509 verifies ML-DSA): %+v", c)
-		}
-	} else if c.TrustChecked || c.TrustErr == "" {
-		t.Fatalf("ML-DSA chain (x509 cannot verify ML-DSA): %+v", c)
+	if !c.TrustChecked || c.Trusted || c.TrustErr == "" {
+		t.Fatalf("ML-DSA chain: %+v", c)
 	}
 	if c.Weakest != TierPostQuantum {
 		t.Fatalf("ML-DSA chain weakest = %s", c.Weakest)
 	}
 }
 
-// x509VerifiesMLDSA reports whether the crypto/x509 this test is built with
-// knows ML-DSA (Go 1.27 and later).
-func x509VerifiesMLDSA(t *testing.T) bool {
-	t.Helper()
-	x, err := x509.ParseCertificate(readDER(t, "ml-dsa-44-trust-root.der"))
-	return err == nil && x.PublicKeyAlgorithm != x509.UnknownPublicKeyAlgorithm && x.SignatureAlgorithm != x509.UnknownSignatureAlgorithm
-}
-
-// Built with a crypto/x509 that knows ML-DSA, a post-quantum chain is
+// crypto/x509 (Go 1.27) knows ML-DSA, so a post-quantum chain is
 // trust-checked like any other: trusted under its root, untrusted otherwise.
 // The leaf and root were issued by OpenSSL 4.1.0.
 func TestVerifyMLDSAChain(t *testing.T) {
-	if !x509VerifiesMLDSA(t) {
-		t.Skip("crypto/x509 of this Go cannot verify ML-DSA (needs Go 1.27)")
-	}
 	root, err := x509.ParseCertificate(readDER(t, "ml-dsa-44-trust-root.der"))
 	if err != nil {
 		t.Fatal(err)

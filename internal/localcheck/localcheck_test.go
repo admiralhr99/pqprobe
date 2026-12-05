@@ -150,13 +150,21 @@ func TestTailscaleProtocolLabel(t *testing.T) {
 	hybrid := `{"Peer":{"a":{"Protocol":"wg-v1-ts-pqh-v1"},"b":{"Protocol":"wg-v1-ts-pqh-v1"}}}`
 	mixed := `{"Peer":{"a":{"Protocol":"wg-v1-ts-pqh-v1"},"b":{"Protocol":"wg-v1"}}}`
 	none := `{"Peer":{"a":{"Online":true}}}`
+	// Labels from 1.106.4+ peers that all fell back: observed classical, not "no label".
+	classical := `{"Peer":{"a":{"Protocol":"wg-v1"},"b":{"Protocol":"wg-v1","Online":true}}}`
+	// An offline peer's label is not current: it is not rated.
+	offline := `{"Peer":{"a":{"Protocol":"wg-v1-ts-pqh-v1"},"b":{"Protocol":"wg-v1","Online":false}}}`
 	for name, c := range map[string]struct {
 		json string
 		want check.Posture
-	}{"hybrid": {hybrid, check.PosturePQ}, "mixed": {mixed, check.PosturePartial}, "none": {none, check.PostureUnknown}} {
+	}{"hybrid": {hybrid, check.PosturePQ}, "mixed": {mixed, check.PosturePartial}, "none": {none, check.PostureUnknown},
+		"classical": {classical, check.PostureClassical}, "offline peer not rated": {offline, check.PosturePQ}} {
 		r := Tailscale(context.Background(), script{"tailscale status --json": entry(c.json, 0)})
 		if r.Posture != c.want {
 			t.Errorf("%s: posture %s want %s", name, r.Posture, c.want)
+		}
+		if name == "offline peer not rated" && !strings.Contains(r.Find("TS-PROTOCOL").Detail, "1 offline peer(s) not rated") {
+			t.Errorf("offline: %+v", r.Find("TS-PROTOCOL"))
 		}
 	}
 }
@@ -168,7 +176,7 @@ func TestTailscaleNamesClassicalPeers(t *testing.T) {
 		`"nodekey:2":{"HostName":"old-nas","Protocol":"wg-v1"},"nodekey:3":{"DNSName":"phone.tail.ts.net.","Protocol":"wg-v1"}}}`
 	r := Tailscale(context.Background(), script{"tailscale status --json": entry(mixed, 0)})
 	res := r.Find("TS-PROTOCOL")
-	if res.Status != check.Warn || !strings.Contains(res.Detail, "old-nas, phone.tail.ts.net.") || strings.Contains(res.Detail, "laptop") {
+	if res.Status != check.Warn || !strings.Contains(res.Detail, "old-nas (wg-v1), phone.tail.ts.net. (wg-v1)") || strings.Contains(res.Detail, "laptop") {
 		t.Fatalf("%+v", res)
 	}
 	if r.Auth != check.AuthClassical {

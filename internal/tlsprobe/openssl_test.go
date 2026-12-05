@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/admiralhr99/pqprobe/internal/check"
-	"github.com/admiralhr99/pqprobe/internal/rawtls"
 )
 
 // These tests run the whole probe against a local OpenSSL s_server (3.5 or
@@ -201,10 +200,10 @@ func TestOpenSSLMLDSAOnlyServer(t *testing.T) {
 	if res := r.Find("TLS-MLDSA"); res != nil && !strings.Contains(res.Detail, "mldsa65") {
 		t.Errorf("the signature scheme should be named: %q", res.Detail)
 	}
-	if res := r.Find("TLS-MLDSA"); rawtls.MLDSAVerifier && res != nil && !strings.Contains(res.Detail, "verified with the certificate's ML-DSA key") {
-		t.Errorf("built with Go 1.27+, OpenSSL's ML-DSA CertificateVerify must verify: %q", res.Detail)
+	if res := r.Find("TLS-MLDSA"); res != nil && !strings.Contains(res.Detail, "verified with the certificate's ML-DSA key") {
+		t.Errorf("OpenSSL's ML-DSA CertificateVerify must verify: %q", res.Detail)
 	}
-	if rawtls.MLDSAVerifier && r.Auth != check.AuthPQ {
+	if r.Auth != check.AuthPQ {
 		t.Errorf("an ML-DSA-only server with an ML-DSA chain: auth %s, want pq", r.Auth)
 	}
 	if res := r.Find("TLS-CERT-CHAIN"); res != nil && !strings.Contains(res.Detail, "ML-DSA") {
@@ -229,6 +228,9 @@ func TestOpenSSLPure512OnlyServer(t *testing.T) {
 	}
 	if r.Posture != check.PosturePQ {
 		t.Errorf("a server that accepts a pure ML-KEM group is post-quantum, got %s", r.Posture)
+	}
+	if !strings.Contains(strings.Join(r.Notes, " "), "rests only on a probe-only group") {
+		t.Errorf("the probe-only evidence must be called out: %v", r.Notes)
 	}
 	if r.Mode != check.ModeUnknown {
 		t.Errorf("no handshake completes, so refusals cannot be attributed and the mode is unknown, got %s", r.Mode)

@@ -357,3 +357,13 @@ func TestKyberDraftResult(t *testing.T) {
 		t.Error("an accepted obsolete group needs a fix hint")
 	}
 }
+
+func TestSSL3ResultNamesTheMissingSNI(t *testing.T) {
+	got := legacyResult("TLS-SSL3-ACCEPTED", rawtls.VersionSSL30, legacyOutcome{out: &rawtls.LegacyOutcome{Accepted: true, ServerVersion: rawtls.VersionSSL30}})
+	if got.Status != check.Fail || !strings.Contains(got.Detail, "no server name") {
+		t.Fatalf("%+v", got)
+	}
+	if got := legacyResult("TLS-10-ACCEPTED", rawtls.VersionTLS10, legacyOutcome{out: &rawtls.LegacyOutcome{Accepted: true, ServerVersion: rawtls.VersionTLS10}}); strings.Contains(got.Detail, "server name") {
+		t.Fatalf("TLS 1.0 hellos carry SNI: %+v", got)
+	}
+}

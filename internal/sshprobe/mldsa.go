@@ -25,9 +25,6 @@ const (
 	compositeLabel  = "COMPSIG-MLDSA44-Ed25519-SHA512"
 )
 
-// errNoMLDSA marks a build without an ML-DSA verifier (Go before 1.27).
-var errNoMLDSA = errors.New("no ML-DSA verifier in this build (needs Go 1.27)")
-
 func isMLDSAHostKey(name string) bool {
 	return name == mldsaEd25519Name || name == mldsaEd25519NameExp
 }
