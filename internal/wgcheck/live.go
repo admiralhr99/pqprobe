@@ -94,6 +94,9 @@ type LiveOptions struct {
 	Watch    time.Duration // sample PSKs for this long to observe rotation
 	Interval time.Duration
 	Now      func() time.Time
+	// ReadFile reads /proc/<pid>/cmdline and rosenpass config files; nil
+	// means the file system (at most 1 MiB per file).
+	ReadFile func(string) ([]byte, error)
 }
 
 // Live inspects running WireGuard interfaces (needs root).
@@ -108,6 +111,9 @@ func Live(ctx context.Context, run sysrun.Runner, o LiveOptions) *check.Report {
 	}
 	if o.Interval <= 0 {
 		o.Interval = 10 * time.Second
+	}
+	if o.ReadFile == nil {
+		o.ReadFile = readFileLimited
 	}
 	rep := check.New("wireguard-live", iface)
 
@@ -219,7 +225,14 @@ func Live(ctx context.Context, run sysrun.Runner, o LiveOptions) *check.Report {
 		}
 	}
 
-	daemon := pqDaemons(ctx, run, &rep.Results)
+	src := findPSKSources(ctx, run, o.ReadFile)
+	if r, ok := src.result(); ok {
+		rep.Add(r)
+	}
+	for _, r := range src.netbirdPeerResults(peers) {
+		rep.Add(r)
+	}
+	daemon, weakest, tieLines := src.serves(peers)
 
 	rep.Posture = livePosture(len(peers), withPSK, rotated, o.Watch > 0, daemon)
 	rep.Auth = check.AuthClassical
@@ -229,44 +242,18 @@ func Live(ctx context.Context, run sysrun.Runner, o LiveOptions) *check.Report {
 	case rep.Posture == check.PosturePartial && withPSK == len(peers) && o.Watch == 0:
 		rep.Note("Every peer has a PSK, but without --watch pqprobe cannot see whether it rotates, so the posture is partial (a static PSK has no " +
 			"post-quantum forward secrecy). Run with --watch 150s.")
+	case rep.Posture == check.PosturePartial && withPSK == len(peers) && rotated == withPSK && !src.lookedUp:
+		rep.Note("Every PSK rotated, but pgrep could not run, so no rosenpass or NetBird process could be looked for; the source of the keys is unknown and the posture stays partial.")
 	case rep.Posture == check.PosturePartial && withPSK == len(peers) && rotated == withPSK:
-		rep.Note("Every PSK rotated, but no rosenpass or netbird process runs on this host, so the source of the keys is unknown and the posture stays partial.")
+		rep.Note("Every PSK rotated, but " + strings.Join(tieLines, "; ") + ", so the source of the keys is unknown and the posture stays partial.")
+	case rep.Posture == check.PosturePQ && weakest == tieUnproven:
+		rep.Note("pq rests on the observed rotation and a running PSK-exchange process that pqprobe could not tie to the interface (" +
+			strings.Join(tieLines, "; ") + "); a script that runs `wg set` next to an idle rosenpass would look the same.")
+	case rep.Posture == check.PosturePQ:
+		rep.Note("Rotation observed, and " + strings.Join(tieLines, "; ") + ". That ties the process to the interface; it does not prove the PSK values come from it.")
 	}
 	rep.Note("The PSK value is never printed or stored; rotation is detected from a hash prefix.")
 	return rep
-}
-
-// pqDaemons looks for the processes that feed WireGuard post-quantum PSKs on
-// this host: a rosenpass daemon, or a NetBird agent (which runs Rosenpass
-// inside itself when started with --enable-rosenpass). It adds an info result
-// and reports whether either runs. When pgrep is unavailable nothing is added
-// and the answer is false.
-func pqDaemons(ctx context.Context, run sysrun.Runner, results *[]check.Result) bool {
-	running := func(name string) (bool, bool) {
-		_, exit, err := run.Run(ctx, "pgrep", "-x", name)
-		if err != nil {
-			return false, false
-		}
-		return exit == 0, true
-	}
-	rp, okRP := running("rosenpass")
-	nb, okNB := running("netbird")
-	if !okRP && !okNB {
-		return false
-	}
-	var d string
-	switch {
-	case rp && nb:
-		d = "rosenpass process and NetBird agent running"
-	case rp:
-		d = "rosenpass process running"
-	case nb:
-		d = "NetBird agent running; it runs Rosenpass inside the agent only when started with --enable-rosenpass, a setting pqprobe cannot read"
-	default:
-		d = "no rosenpass process and no NetBird agent on this host (fine if peers use a static PSK or the PSK exchange runs elsewhere)"
-	}
-	*results = append(*results, check.Result{ID: "WG-ROSENPASS", Title: "Rosenpass daemon or NetBird agent", Status: check.Info, Detail: d})
-	return rp || nb
 }
 
 // livePosture rates a running interface. pq needs a PSK on every peer, each

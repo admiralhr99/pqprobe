@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -81,7 +82,7 @@ func TestWriteOutputReplacesASymlinkInsteadOfFollowingIt(t *testing.T) {
 		t.Fatalf("the link target was overwritten: %q", b)
 	}
 	st, err := os.Lstat(out)
-	if err != nil || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm() != 0o600 {
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || (st.Mode().Perm() != 0o600 && runtime.GOOS != "windows") { // Windows has no Unix modes
 		t.Fatalf("destination %v %v", st.Mode(), err)
 	}
 	if b, _ := os.ReadFile(out); string(b) != "report" {

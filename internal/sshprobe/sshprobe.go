@@ -123,6 +123,71 @@ func Probe(ctx context.Context, o Options) *check.Report {
 	return rep
 }
 
+// openSSHDefaultHostKeyAlgs is the client's default HostKeyAlgorithms from
+// OpenSSH 10.6 on (myproposal.h, KEX_DEFAULT_PK_ALG). The post-quantum
+// ssh-mldsa44-ed25519 comes last, after every classical type. In 10.4 and 10.5
+// the client's effective default has no ML-DSA name at all.
+var openSSHDefaultHostKeyAlgs = []string{
+	"ssh-ed25519-cert-v01@openssh.com",
+	"ecdsa-sha2-nistp256-cert-v01@openssh.com", "ecdsa-sha2-nistp384-cert-v01@openssh.com", "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+	"sk-ssh-ed25519-cert-v01@openssh.com", "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com", "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+	"rsa-sha2-512-cert-v01@openssh.com", "rsa-sha2-256-cert-v01@openssh.com",
+	"ssh-mldsa44-ed25519-cert",
+	"ssh-ed25519",
+	"ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+	"sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com", "webauthn-sk-ecdsa-sha2-nistp256@openssh.com",
+	"rsa-sha2-512", "rsa-sha2-256",
+	"ssh-mldsa44-ed25519",
+}
+
+// stockHostKey is the host-key algorithm a stock OpenSSH 10.6+ client picks
+// from the server's list: the first of its defaults the server offers. It
+// leaves out ssh's own reordering toward key types known_hosts already holds
+// for the host, which keeps an existing classical key in use for longer.
+func stockHostKey(server []string) string {
+	offered := make(map[string]bool, len(server))
+	for _, s := range server {
+		offered[s] = true
+	}
+	for _, a := range openSSHDefaultHostKeyAlgs {
+		if offered[a] {
+			return a
+		}
+	}
+	return ""
+}
+
+// stockHostKeyNote says what a stock client does with a server that offers
+// a post-quantum host key (derived from OpenSSH's defaults, not observed).
+func stockHostKeyNote(server []string) string {
+	switch pick := stockHostKey(server); {
+	case pick == "":
+		return "no host-key type that a stock OpenSSH client offers by default (derived)"
+	case IsPQHostKey(pick):
+		return "a stock OpenSSH 10.6+ client authenticates the server with it, since no other type is offered; clients older than 10.6 " +
+			"cannot connect (derived from OpenSSH's default HostKeyAlgorithms)"
+	default:
+		return "a stock OpenSSH 10.6+ client still picks " + cleanText(pick) + ": its default HostKeyAlgorithms lists ssh-mldsa44-ed25519 last, " +
+			"so default clients authenticate this server classically unless they put it first (HostKeyAlgorithms ^ssh-mldsa44-ed25519) (derived, not observed)"
+	}
+}
+
+// markObservedHostKey records on SSH-HOSTKEY-PQ that a confirming exchange
+// saw the server sign with its post-quantum host key and the signature
+// verified: observed use, not only an advertised name.
+func markObservedHostKey(rep *check.Report, ex *exchange) {
+	if ex == nil || ex.outcome != OutcomeVerified || !(IsPQHostKey(ex.hostKey.Type) || IsExperimentalPQHostKey(ex.hostKey.Type)) {
+		return
+	}
+	for i := range rep.Results {
+		if rep.Results[i].ID == "SSH-HOSTKEY-PQ" {
+			rep.Results[i].Evidence = check.EvidenceHandshake
+			rep.Results[i].Detail += "; observed: pqprobe offered it first and the server's " + cleanText(ex.hostKey.Type) +
+				" signature over the exchange hash verified"
+		}
+	}
+}
+
 // hostKeyAuth rates SSH server authentication from the advertised host-key
 // algorithms. The client's list decides which one is used, so a PQ host key
 // next to classical ones is only available; pq needs every offered host key
@@ -195,7 +260,7 @@ func Analyze(rep *check.Report, banner string, ki *KexInit) {
 	switch {
 	case len(pqHK) > 0:
 		rep.Add(check.Result{ID: "SSH-HOSTKEY-PQ", Title: "Post-quantum host key (informational)", Status: check.Pass,
-			Detail: cleanText(strings.Join(pqHK, ", "))})
+			Detail: cleanText(strings.Join(pqHK, ", ")) + "; " + stockHostKeyNote(ki.HostKeys)})
 	case len(expHK) > 0:
 		rep.Add(check.Result{ID: "SSH-HOSTKEY-PQ", Title: "Post-quantum host key (informational)", Status: check.Warn,
 			Detail: cleanText(strings.Join(expHK, ", ")) + " is the experimental pre-10.6 name; regenerate with OpenSSH >= 10.6 (ssh-mldsa44-ed25519)"})

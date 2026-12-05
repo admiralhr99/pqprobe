@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -46,8 +47,16 @@ func TestProxied(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("ALL_PROXY", c.all)
-			t.Setenv("all_proxy", c.allLower)
+			if runtime.GOOS == "windows" { // one variable: Windows ignores the case of names
+				v := c.all
+				if v == "" {
+					v = c.allLower
+				}
+				t.Setenv("ALL_PROXY", v)
+			} else {
+				t.Setenv("ALL_PROXY", c.all)
+				t.Setenv("all_proxy", c.allLower)
+			}
 			if got := Proxied(c.flag); got != c.want {
 				t.Errorf("Proxied(%q) with ALL_PROXY=%q all_proxy=%q = %v, want %v", c.flag, c.all, c.allLower, got, c.want)
 			}

@@ -63,10 +63,36 @@ func TestOracleMLDSAHostKey(t *testing.T) {
 	if rep.Auth != check.AuthPQ {
 		t.Fatalf("only a PQ host key is offered: auth %s", rep.Auth)
 	}
+	if hk := rep.Find("SSH-HOSTKEY-PQ"); mldsaHostKeys && (hk.Evidence != check.EvidenceHandshake || !strings.Contains(hk.Detail, "observed")) {
+		t.Fatalf("verified PQ host key not marked as observed: %+v", hk)
+	}
 	for _, r := range rep.Results {
 		if r.ID == "SSH-KEX-CONFIRMED" && r.Subject == "mlkem768x25519-sha256" && mldsaHostKeys &&
 			(r.Status != check.Pass || r.Evidence != check.EvidenceHandshake || !strings.Contains(r.Detail, keyType)) {
 			t.Fatalf("%+v", r)
 		}
+	}
+}
+
+func TestStockHostKey(t *testing.T) {
+	for server, want := range map[string]string{
+		"ssh-ed25519,ssh-mldsa44-ed25519":       "ssh-ed25519",
+		"ssh-mldsa44-ed25519,rsa-sha2-512":      "rsa-sha2-512",
+		"ssh-mldsa44-ed25519":                   "ssh-mldsa44-ed25519",
+		"ssh-mldsa44-ed25519@openssh.com,ssh-x": "",
+	} {
+		if got := stockHostKey(strings.Split(server, ",")); got != want {
+			t.Errorf("%s: got %q, want %q", server, got, want)
+		}
+	}
+	rep := &check.Report{}
+	Analyze(rep, "SSH-2.0-x", &KexInit{Kex: []string{"mlkem768x25519-sha256"}, HostKeys: []string{"ssh-ed25519", "ssh-mldsa44-ed25519"}})
+	if r := rep.Find("SSH-HOSTKEY-PQ"); r.Status != check.Pass || !strings.Contains(r.Detail, "still picks ssh-ed25519") || rep.Auth != check.AuthPQAvailable {
+		t.Fatalf("%s %+v", rep.Auth, r)
+	}
+	rep = &check.Report{}
+	Analyze(rep, "SSH-2.0-x", &KexInit{Kex: []string{"mlkem768x25519-sha256"}, HostKeys: []string{"ssh-mldsa44-ed25519"}})
+	if r := rep.Find("SSH-HOSTKEY-PQ"); !strings.Contains(r.Detail, "older than 10.6") || rep.Auth != check.AuthPQ {
+		t.Fatalf("%s %+v", rep.Auth, r)
 	}
 }
