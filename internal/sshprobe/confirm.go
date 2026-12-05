@@ -267,6 +267,7 @@ func confirm(ctx context.Context, o Options, rep *check.Report, ki *KexInit) {
 		}
 	}
 	defer func() {
+		defer func() { markObservedHostKey(rep, verified) }()
 		if o.KnownHosts == nil {
 			return
 		}
