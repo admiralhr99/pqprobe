@@ -37,7 +37,7 @@ Check what your build supports first: ssh -Q kex
 Reload sshd, then re-run: pqprobe ssh <host>`
 
 var catalog = []Entry{
-	{ID: "TLS-13", Why: "Hybrid key exchange exists only in TLS 1.3. A server that tops out at TLS 1.2 cannot give any client a PQ key exchange.",
+	{ID: "TLS-13", Why: "Hybrid key exchange exists only in TLS 1.3. A server that tops out at TLS 1.2 (or older) cannot give any client a PQ key exchange. pqprobe concludes this from a completed TLS 1.2 handshake, or from a ServerHello that names an older version (TLS 1.0, 1.1, SSL 3.0) in answer to a newer hello; a timeout or reset never counts.",
 		Fix: "Enable TLS 1.3 (nginx: ssl_protocols TLSv1.2 TLSv1.3; Go: default; Apache: SSLProtocol -all +TLSv1.2 +TLSv1.3)."},
 	{ID: "TLS-KEX-X25519MLKEM768", Why: "X25519MLKEM768 is the hybrid group browsers, Go >= 1.24 and OpenSSL >= 3.5 offer by default. Recorded traffic that used it stays confidential if either X25519 or ML-KEM-768 holds.",
 		Fix: nginxFix, Notes: "Probed with a ClientHello that offers only this group. A rejection counts only when the server answered with an explicit TLS alert; timeouts and resets are reported as unknown."},
@@ -94,7 +94,7 @@ var catalog = []Entry{
 		Notes: "Thorough profile only. The schemes follow draft-ietf-tls-mldsa and may change before the RFC; servers built against an older draft would refuse the probe even if they support ML-DSA. The signature check was confirmed against OpenSSL 4.1.0 (ML-DSA-65, pure, empty context)."},
 	{ID: "TLS-LARGE-CH", Why: "A hybrid ClientHello is about 1.5 KB, more than twice a classical one, and often spans two TCP segments. Some load balancers, middleboxes and TLS-inspecting firewalls read only the first segment and drop or reset the connection, so hybrid key exchange fails for clients behind them although the server supports it. The check pads a classical ClientHello to 1900 bytes and compares it with the small classical control and with the hybrid probe, so only the size differs.",
 		Fix:   "Find the device that fails on large ClientHello messages (compare a capture from the client side with one on the server) and update or reconfigure it.",
-		Notes: "Runs in the thorough profile, and automatically when a hybrid probe got no answer while the classical control passed. The result describes the network path from where pqprobe runs; clients on another path can behave differently."},
+		Notes: "Runs in the thorough profile, and automatically when a hybrid probe got no answer while a small classical ClientHello was answered. The padded hello copies that small one (X25519 only, or every classical group for a server without X25519), so only the size differs. The result describes the network path from where pqprobe runs; clients on another path can behave differently."},
 	{ID: "TLS-10-ACCEPTED", Why: "TLS 1.0 is deprecated (RFC 8996). It has no PQ key exchange, so a server that still accepts it serves old clients with classical key exchange and the cipher suites of that era.",
 		Fix:   "nginx: ssl_protocols TLSv1.2 TLSv1.3; Apache: SSLProtocol -all +TLSv1.2 +TLSv1.3; OpenSSL: MinProtocol = TLSv1.2.",
 		Notes: "Probed with a raw hello: a ServerHello at that version means accepted, a protocol_version or handshake_failure alert or a ServerHello at a higher version means refused, a timeout or reset is unknown. Warn when accepted, Pass when refused."},

@@ -116,7 +116,7 @@ func TestModeResultText(t *testing.T) {
 	if res := modeResult(check.ModeUnknown, check.FallbackUnknown, "x", false); res.Evidence != check.EvidenceDerived {
 		t.Errorf("an unknown fallback leaves the mode derived, got %q", res.Evidence)
 	}
-	if res := modeResult(check.ModeClassicalOnly, check.FallbackAccepted, "x", true); !strings.Contains(res.Detail, "TLS 1.2 only") {
+	if res := modeResult(check.ModeClassicalOnly, check.FallbackAccepted, "x", true); !strings.Contains(res.Detail, "no TLS 1.3") {
 		t.Errorf("TLS 1.2-only is mentioned: %q", res.Detail)
 	}
 }

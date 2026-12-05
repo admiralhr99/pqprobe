@@ -14,11 +14,14 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/admiralhr99/pqprobe/internal/check"
 	"github.com/admiralhr99/pqprobe/internal/dial"
+	"github.com/admiralhr99/pqprobe/internal/rawtls"
 )
 
 type group struct {
@@ -266,7 +269,7 @@ func refusedTLS12(err error) bool {
 // tls12Results reports TLS 1.2 acceptance and static-RSA key exchange.
 // Neither changes the key-exchange posture, which describes what modern
 // (TLS 1.3 hybrid) clients get; they describe exposure of legacy clients.
-func tls12Results(t12, rsa outcome, tls13ok bool) []check.Result {
+func tls12Results(t12, rsa outcome, tls13ok bool, oldMax uint16) []check.Result {
 	var out []check.Result
 	t12ok := t12.state != nil
 	if tls13ok && t12ok {
@@ -282,6 +285,10 @@ func tls12Results(t12, rsa outcome, tls13ok bool) []check.Result {
 		res.Evidence = check.EvidenceHandshake
 	case t12ok && rejected(rsa.err):
 		res.Status, res.Detail, res.Evidence = check.Pass, "TLS 1.2 is accepted but TLS_RSA_* suites are refused", check.EvidenceAlert
+	case !t12ok && oldMax != 0 && oldMax < tls.VersionTLS12:
+		res.Status, res.Evidence = check.Info, check.EvidenceServerHello
+		res.Detail = "TLS 1.2 is not accepted (the server's highest version is " + rawtls.VersionName(oldMax) +
+			"); this check covers TLS 1.2, and the older handshake the server answers is classical and may use static RSA (see TLS-10-ACCEPTED)"
 	case !t12ok && refusedTLS12(t12.err):
 		res.Status, res.Detail, res.Evidence = check.Pass, "TLS 1.2 is not accepted, so static RSA key exchange is impossible", check.EvidenceAlert
 	default:
@@ -392,4 +399,47 @@ func ApplyControlFailure(r *check.Report, cause error) {
 	}
 	r.Note("control: every control endpoint failed (" + cause.Error() + "), so the local network may block or intercept hybrid TLS: " +
 		"negative results are marked unknown. Name other endpoints with --control-host, or skip the check with --no-control.")
+}
+
+var selectedVersion = regexp.MustCompile(`server selected unsupported protocol version ([0-9a-fA-F]+)`)
+
+// selectedOldVersion reads the version a server picked below what crypto/tls
+// offered, from its "server selected unsupported protocol version" error: a
+// ServerHello for SSL 3.0, TLS 1.0 or TLS 1.1 in answer to a newer hello.
+func selectedOldVersion(err error) (uint16, bool) {
+	if err == nil {
+		return 0, false
+	}
+	m := selectedVersion.FindStringSubmatch(err.Error())
+	if m == nil {
+		return 0, false
+	}
+	v, perr := strconv.ParseUint(m[1], 16, 16)
+	if perr != nil || v < uint64(rawtls.VersionSSL30) || v >= tls.VersionTLS12 {
+		return 0, false
+	}
+	return uint16(v), true
+}
+
+// highestOld is the server's highest version when it is shown to be below
+// TLS 1.3, else 0: TLS 1.2 when a TLS 1.2 handshake completed and no TLS 1.3
+// one did, or the older version a ServerHello named in answer to a newer
+// hello (a crypto/tls client offering TLS 1.2 or later, or the TLS 1.1 probe
+// answered with TLS 1.0 or SSL 3.0).
+func highestOld(tls13Seen bool, t12 outcome, errs []error, v11 legacyOutcome, v11Ran bool) uint16 {
+	switch {
+	case tls13Seen:
+		return 0
+	case t12.state != nil:
+		return tls.VersionTLS12
+	}
+	for _, err := range errs {
+		if v, ok := selectedOldVersion(err); ok {
+			return v
+		}
+	}
+	if v11Ran && v11.out != nil && !v11.out.Accepted && v11.out.ServerVersion >= rawtls.VersionSSL30 && v11.out.ServerVersion < rawtls.VersionTLS11 {
+		return v11.out.ServerVersion
+	}
+	return 0
 }

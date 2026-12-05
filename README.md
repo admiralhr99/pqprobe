@@ -127,7 +127,7 @@ pqprobe --require hybrid --format html -o report.html scan -i targets.txt
 - The Tailscale check reads the `Protocol` label that Tailscale's 1.106.4 changelog names; it has not been checked against a live node, and Headscale is not checked.
 - Nothing here validates the *strength* of an implementation, only the negotiated algorithms.
 - Not a cryptographic inventory: no QUIC/HTTP3 or DTLS probes (both run their own TLS 1.3 handshakes), no firmware or hardware roots of trust, no crypto inside applications, containers or binaries, no Certificate Transparency.
-- TLS 1.2 has no standardized hybrid key exchange (RFC 10024 defines the hybrids for TLS 1.3), so a TLS 1.2-only server is classical whatever its cipher suites.
+- TLS 1.2 has no standardized hybrid key exchange (RFC 10024 defines the hybrids for TLS 1.3), so a server whose highest version is TLS 1.2 or older is classical whatever its cipher suites (shown by a completed TLS 1.2 handshake or a ServerHello naming the older version).
 - The large-ClientHello probe pads one classical hello; it does not test a ClientHello split across several TLS records or TCP segments.
 - `known_hosts` matching follows ssh's rules for the file but not `CheckHostIP`, `GlobalKnownHostsFile` or host certificates.
 

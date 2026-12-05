@@ -166,7 +166,7 @@ func TestMLDSAResult(t *testing.T) {
 		{"completed with a classical signature", signed(rawtls.SigECDSAP256SHA256), true, false, check.Info, "ecdsa_secp256r1_sha256"},
 		{"refused, TLS 1.3 seen", alertOf(40), true, false, check.Info, "expected today"},
 		{"refused, nothing seen", alertOf(40), false, false, check.Unknown, "inconclusive"},
-		{"TLS 1.2-only server", alertOf(70), false, true, check.Info, "TLS 1.2 only"},
+		{"TLS 1.2-only server", alertOf(70), false, true, check.Info, "no TLS 1.3"},
 	}
 	for _, c := range cases {
 		got := mldsaResult(c.ro, c.seen, c.only12)
@@ -200,7 +200,7 @@ func TestLargeCHResult(t *testing.T) {
 		{"unexpected error", okCtrl, rawOutcome{err: errors.New("boom")}, hybridOK, check.Unknown, "inconclusive"},
 	}
 	for _, c := range cases {
-		got := largeCHResult(c.ctrl, c.big, c.hy, true)
+		got := largeCHResult(c.ctrl.state != nil, c.big, c.hy, true)
 		if got.Status != c.want || !strings.Contains(got.Detail, c.sub) {
 			t.Errorf("%s: %s %q, want %s containing %q", c.name, got.Status, got.Detail, c.want, c.sub)
 		}

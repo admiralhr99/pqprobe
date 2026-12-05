@@ -16,6 +16,8 @@ func fallbackOf(ctrl, t12 outcome, confirm rawOutcome, confirmRan, tls13Seen, tl
 		return check.FallbackAccepted, "an X25519-only TLS 1.3 client completed a handshake"
 	case tls12Only && t12.state != nil:
 		return check.FallbackAccepted, "a TLS 1.2 client completed a handshake"
+	case tls12Only:
+		return check.FallbackAccepted, "the server answers older-version clients (its highest version is below TLS 1.2)"
 	case rejected(ctrl.err) && tls13Seen && confirmRan:
 		accepted, refused := classicalVerdict(confirm)
 		switch {
@@ -61,7 +63,7 @@ func modeResult(mode, fallback, fbDetail string, tls12Only bool) check.Result {
 	}
 	res.Detail = mode + ": " + modeText[mode]
 	if tls12Only {
-		res.Detail += " (the server speaks TLS 1.2 only)"
+		res.Detail += " (the server has no TLS 1.3)"
 	}
 	if fallback != check.FallbackUnknown {
 		res.Evidence = check.EvidenceComparison
