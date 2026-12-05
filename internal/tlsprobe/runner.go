@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/admiralhr99/pqprobe/internal/neterr"
 	"github.com/admiralhr99/pqprobe/internal/rawtls"
 )
 
@@ -27,7 +28,7 @@ func transient(err error) bool {
 		return false
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded),
 		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
-		errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE),
+		neterr.IsReset(err), errors.Is(err, syscall.EPIPE),
 		errors.Is(err, rawtls.ErrClosed):
 		return true
 	}

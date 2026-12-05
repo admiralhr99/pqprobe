@@ -42,7 +42,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify pqprobe_<version>_linux_amd64.tar.gz -R admiralhr99/pqprobe
 ```
 
-pqprobe is developed and tested on macOS and Linux. The Windows build runs the network probes (`tls`, `ssh`, `scan`) and `explain`; `wireguard live` and `local` call Unix tools and were not tested there.
+pqprobe is developed on macOS and Linux, and CI runs the test suite on Windows too. The Windows build runs the network probes (`tls`, `ssh`, `scan`) and `explain`; `wireguard live` and `local` call Unix tools and were not tested there.
 
 ## Quick start
 

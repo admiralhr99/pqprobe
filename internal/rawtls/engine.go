@@ -9,8 +9,9 @@ import (
 	"net"
 	"os"
 	"slices"
-	"syscall"
 	"time"
+
+	"github.com/admiralhr99/pqprobe/internal/neterr"
 )
 
 // Alert is a TLS alert received from the server.
@@ -436,9 +437,9 @@ func Classify(err error) ErrKind {
 		return KindClosed
 	case errors.Is(err, os.ErrDeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
 		return KindTimeout
-	case errors.Is(err, syscall.ECONNRESET):
+	case neterr.IsReset(err):
 		return KindReset
-	case errors.Is(err, syscall.ECONNREFUSED):
+	case neterr.IsRefused(err):
 		return KindRefused
 	}
 	return KindOther

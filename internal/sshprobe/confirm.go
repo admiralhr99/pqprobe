@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"syscall"
 
 	"github.com/admiralhr99/pqprobe/internal/check"
+	"github.com/admiralhr99/pqprobe/internal/neterr"
 )
 
 // Outcome says how one confirming key exchange ended.
@@ -128,7 +128,7 @@ func readReply(s *session, kc *kexClient, ic, is []byte, ex *exchange) *exchange
 	for i := 0; i < 8; i++ {
 		p, err := readPacket(s.r)
 		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || neterr.IsReset(err) {
 				ex.outcome = OutcomeRefused
 				ex.detail = "the server closed the connection after the key exchange init"
 				ex.raw = cleanText(err.Error())

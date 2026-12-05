@@ -17,9 +17,10 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/admiralhr99/pqprobe/internal/neterr"
 )
 
 var (
@@ -459,7 +460,7 @@ func TestBaseDialErrorKeepsItsCause(t *testing.T) {
 	if !errors.As(err, &se) || se.Proto != SMTP {
 		t.Fatalf("error %T %v is not a *starttls.Error", err, err)
 	}
-	if !errors.Is(err, syscall.ECONNREFUSED) {
+	if !neterr.IsRefused(err) {
 		t.Errorf("the cause is lost: %v", err)
 	}
 	if errors.Is(err, ErrNotOffered) {
@@ -477,13 +478,18 @@ func TestUnsupportedProtocol(t *testing.T) {
 	}
 }
 
+// errEOFOrReset marks a case where an end of file and a reset are both right.
+var errEOFOrReset = errors.New("EOF or connection reset")
+
 func TestServerClosingEarlyIsAnEOF(t *testing.T) {
 	cases := map[string]struct {
 		server func(s *script)
 		want   error
 	}{
-		"closes at once":        {func(s *script) {}, io.EOF},
-		"closes after greeting": {func(s *script) { s.say("220 hi\r\n") }, io.EOF},
+		"closes at once": {func(s *script) {}, io.EOF},
+		// The client's EHLO can reach the server before it closes, and closing
+		// with unread data sends a reset: either answer is a dropped connection.
+		"closes after greeting": {func(s *script) { s.say("220 hi\r\n") }, errEOFOrReset},
 		"closes inside a line":  {func(s *script) { s.say("220 hi, I was about to") }, io.ErrUnexpectedEOF},
 		"closes after the EHLO": {func(s *script) { s.say("220 hi\r\n"); s.want("EHLO pqprobe.invalid") }, io.EOF},
 		"closes mid multi-line": {func(s *script) { s.say("220-hi\r\n220-more\r\n") }, io.EOF},
@@ -498,7 +504,7 @@ func TestServerClosingEarlyIsAnEOF(t *testing.T) {
 				proto = Postgres
 			}
 			_, err := dialTo(proto, serve(t, c.server))
-			if !errors.Is(err, c.want) {
+			if !errors.Is(err, c.want) && !(c.want == errEOFOrReset && (errors.Is(err, io.EOF) || neterr.IsReset(err))) {
 				t.Fatalf("got %v, want an error wrapping %v", err, c.want)
 			}
 			if errors.Is(err, ErrNotOffered) {
