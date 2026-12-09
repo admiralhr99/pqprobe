@@ -221,9 +221,11 @@ func knownHostsResult(k *KnownHosts, names []string, keyType string, blob []byte
 	keyType = cleanText(keyType)
 	res := check.Result{ID: "SSH-HOSTKEY-KNOWN", Title: "Host key against known_hosts (" + cleanText(k.Path) + ")", Evidence: evidence}
 	lines := k.lookup(names)
+	var match *khLine
 	var same, other []khLine
 	var ca bool
-	for _, l := range lines {
+	for i := range lines {
+		l := lines[i]
 		switch l.marker {
 		case "@revoked":
 			if bytes.Equal(l.blob, blob) {
@@ -236,9 +238,10 @@ func knownHostsResult(k *KnownHosts, names []string, keyType string, blob []byte
 			ca = true
 		case "":
 			if bytes.Equal(l.blob, blob) {
-				res.Status = check.Pass
-				res.Detail = fmt.Sprintf("the %s host key %s matches line %d: this is the server known_hosts trusts", keyType, fp, l.n)
-				return res
+				if match == nil {
+					match = &lines[i]
+				}
+				continue
 			}
 			if l.keyType == keyType {
 				same = append(same, l)
@@ -246,6 +249,11 @@ func knownHostsResult(k *KnownHosts, names []string, keyType string, blob []byte
 				other = append(other, l)
 			}
 		}
+	}
+	if match != nil {
+		res.Status = check.Pass
+		res.Detail = fmt.Sprintf("the %s host key %s matches line %d: this is the server known_hosts trusts", keyType, fp, match.n)
+		return res
 	}
 	switch {
 	case len(same) > 0:

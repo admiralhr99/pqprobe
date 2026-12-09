@@ -39,7 +39,7 @@ func TestChainResultTiers(t *testing.T) {
 	}{
 		{"post-quantum", certinfo.TierPostQuantum, check.Pass, false},
 		{"interim P-384", certinfo.TierInterim, check.Info, false},
-		{"rsa-2048", certinfo.TierRSA2048, check.Info, false},
+		{"rsa-2048", certinfo.TierRSA2048, check.Info, true},
 		{"non-cnsa ECC", certinfo.TierClassicalEC, check.Info, true},
 		{"weak", certinfo.TierWeak, check.Fail, true},
 		{"unknown algorithm", certinfo.TierUnknown, check.Unknown, false},
@@ -71,6 +71,19 @@ func TestChainResultTrustText(t *testing.T) {
 	if got := chainResult(ch); !strings.Contains(got.Detail, "does NOT verify") || !strings.Contains(got.Detail, "unknown authority") {
 		t.Errorf("untrusted chain: %q", got.Detail)
 	}
+	ch.Trusted, ch.TrustErr, ch.CustomRoots = true, "", true
+	if got := chainResult(ch); !strings.Contains(got.Detail, "plus the --ca-cert bundle") {
+		t.Errorf("custom roots: %q", got.Detail)
+	}
+	ch.HostnameChecked, ch.Hostname, ch.HostnameErr = true, "wrong.test", "x509: certificate is valid for leaf.test, not wrong.test"
+	got := chainResult(ch)
+	if !strings.Contains(got.Detail, "does NOT cover wrong.test") || got.Status != check.Info || got.Fix != "" {
+		t.Errorf("hostname mismatch is reported in the detail only (a fix would turn it into a cnsa warning): %+v", got)
+	}
+	ch.HostnameErr = ""
+	if got := chainResult(ch); !strings.Contains(got.Detail, "the leaf covers wrong.test") {
+		t.Errorf("hostname match: %q", got.Detail)
+	}
 }
 
 func TestLifetimeResult(t *testing.T) {
@@ -96,12 +109,18 @@ func TestLifetimeResult(t *testing.T) {
 	}
 	for _, c := range cases {
 		ch := leafChain(day(c.issued), c.days, certinfo.TierInterim)
-		ch.TrustChecked, ch.Trusted = c.trusted, c.trusted
+		ch.TrustChecked, ch.Trusted, ch.SystemTrusted = c.trusted, c.trusted, c.trusted
 		ch.Expired, ch.ExpiredWhat = c.expired, "leaf expired"
 		got := lifetimeResult(ch)
 		if got.ID != "TLS-CERT-LIFETIME" || got.Status != c.want || !strings.Contains(got.Detail, c.sub) || (got.Fix != "") != c.fix {
 			t.Errorf("%s: %s fix=%v %q, want %s containing %q fix=%v", c.name, got.Status, got.Fix != "", got.Detail, c.want, c.sub, c.fix)
 		}
+	}
+	// Trusted only through --ca-cert: a private CA, not held to the public limit.
+	ch := leafChain(day("2026-06-01"), 398, certinfo.TierInterim)
+	ch.TrustChecked, ch.Trusted, ch.CustomRoots = true, true, true
+	if got := lifetimeResult(ch); got.Status != check.Info || !strings.Contains(got.Detail, "only through the --ca-cert bundle") {
+		t.Errorf("private CA via --ca-cert: %+v", got)
 	}
 }
 
@@ -190,5 +209,19 @@ func TestScoreFactsPicksTheNegotiatedGroup(t *testing.T) {
 	}
 	if _, ok := scoreFacts(r, none, none, none, 0, false, nil); ok {
 		t.Error("nothing completed: there is nothing to rate")
+	}
+}
+
+func TestCertCompResult(t *testing.T) {
+	compressed := rawOutcome{out: &rawtls.Outcome{Version: wireTLS13, KeyExchangeOK: true, CertCompression: rawtls.CertCompBrotli}}
+	if res := certCompResult(compressed, true, false); res.Status != check.Pass || !strings.Contains(res.Detail, "brotli") {
+		t.Fatalf("compressed: %+v", res)
+	}
+	plain := rawOutcome{out: &rawtls.Outcome{Version: wireTLS13, KeyExchangeOK: true}}
+	if res := certCompResult(plain, true, false); res.Status != check.Info || res.Fix == "" {
+		t.Fatalf("uncompressed: %+v", res)
+	}
+	if res := certCompResult(rawOutcome{}, false, true); res.Status != check.Info {
+		t.Fatalf("tls12-only: %+v", res)
 	}
 }

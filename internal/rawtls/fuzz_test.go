@@ -1,6 +1,8 @@
 package rawtls
 
 import (
+	"bytes"
+	"compress/zlib"
 	"io"
 	"net"
 	"testing"
@@ -64,11 +66,24 @@ func FuzzParsers(f *testing.F) {
 	f.Add(fakeServerHello(GroupX25519MLKEM768, make([]byte, 1120))[5:])
 	f.Add([]byte{0, 0, 0, 0})
 	f.Add([]byte{0, 0, 0, 6, 0, 0, 3, 0x30, 0x01, 0x00})
+	// A zlib CompressedCertificate whose 1 MB of zeros claims 10 bytes: the
+	// inflater must stop at the declared length.
+	var z bytes.Buffer
+	zw := zlib.NewWriter(&z)
+	_, _ = zw.Write(make([]byte, 1<<20))
+	_ = zw.Close()
+	cc := []byte{0, byte(CertCompZlib), 0, 0, 10, byte(z.Len() >> 16), byte(z.Len() >> 8), byte(z.Len())}
+	f.Add(append(cc, z.Bytes()...))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		_, _ = parseServerHello(b)
 		_, _ = parseCertificate(b)
 		_, _ = parseExtensions(b)
 		_ = parseEncryptedExtensions(b, &Outcome{})
 		_, _ = parseAlert(b)
+		_, _, _ = parseCompressedCertificate(b)
+		if len(b) >= chachaKeySize+chachaNonceSize {
+			a, _ := newChaCha20Poly1305(b[:chachaKeySize])
+			_, _ = a.Open(nil, b[chachaKeySize:chachaKeySize+chachaNonceSize], b[chachaKeySize+chachaNonceSize:], nil)
+		}
 	})
 }

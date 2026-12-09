@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -44,9 +45,10 @@ const (
 // target can never pass a CI gate silently; a --require that could not be
 // decided is 3 on its own, because giving --require is the gate.
 func exitFor(reports []*check.Report, failOn string) int {
+	threshold := strings.ToLower(strings.TrimSpace(failOn))
 	unknown, requireUnknown := false, false
 	for _, r := range reports {
-		if check.FailsOn(r.Posture, failOn) {
+		if check.FailsOn(r.Posture, threshold) {
 			return ExitThreshold
 		}
 		if r.Posture == check.PostureUnknown {
@@ -62,7 +64,7 @@ func exitFor(reports []*check.Report, failOn string) int {
 			}
 		}
 	}
-	if requireUnknown || (unknown && failOn != "" && failOn != "none") {
+	if requireUnknown || (unknown && threshold != "" && threshold != "none") {
 		return ExitUnknown
 	}
 	return ExitOK
@@ -92,6 +94,7 @@ type opts struct {
 	retries     int      // extra attempts after a timeout, reset or early close
 	require     string   // hybrid or pq-only: the TLS-REQUIRE gate
 	score       bool     // add the 100-point score to TLS reports
+	caCert      string   // PEM file of extra root CAs, added to the system roots
 	knownHosts  string   // ssh: known_hosts file to compare host keys with; "none" disables
 }
 
@@ -113,6 +116,7 @@ type app struct {
 	// not given (set by Execute, empty in tests).
 	knownHosts        *sshprobe.KnownHosts
 	defaultKnownHosts string
+	roots             *x509.CertPool
 
 	// Seams for tests; the zero values are the process's own.
 	resolver resolver  // --all-ips lookups: net.DefaultResolver
@@ -191,10 +195,16 @@ func (a *app) validate(cmd *cobra.Command) error {
 	if _, err := a.o.format(); err != nil {
 		return err
 	}
+	if !check.ValidFailOn(a.o.failOn) {
+		return fmt.Errorf("unknown --fail-on %q (use classical, partial, unknown or none)", a.o.failOn)
+	}
 	if cmd.Name() == "explain" {
 		return nil
 	}
 	if err := checkOutputPath(a.o.output); err != nil {
+		return err
+	}
+	if err := a.loadCACert(); err != nil {
 		return err
 	}
 	if _, err := tlsprobe.ParseProfile(a.o.profile); err != nil {
@@ -264,7 +274,37 @@ func (a *app) probeFlags(c *cobra.Command, tls bool) {
 		f.IntVar(&a.o.perTarget, "per-target", 0, "handshakes open at once against one target (default 8; 2 for STARTTLS)")
 		f.StringVar(&a.o.require, "require", "", "gate: hybrid|pq-only; exit 2 when a TLS target does not meet it, 3 when that cannot be decided")
 		f.BoolVar(&a.o.score, "score", false, "add the 100-point score to TLS reports")
+		f.StringVar(&a.o.caCert, "ca-cert", "", "PEM file of extra root CA certificates, added to the system roots for TLS chain verification")
 	}
+}
+
+func (a *app) loadCACert() error {
+	a.roots = nil
+	if a.o.caCert == "" {
+		return nil
+	}
+	p := a.o.caCert
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = home + p[1:]
+		}
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return fmt.Errorf("--ca-cert: %w", err)
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM(b) {
+		return fmt.Errorf("--ca-cert %q: no PEM certificates found", a.o.caCert)
+	}
+	// The bundle is added to the system roots, not substituted for them, so a
+	// scan that mixes internal and public targets verifies both.
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	pool.AppendCertsFromPEM(b)
+	a.roots = pool
+	return nil
 }
 
 func (a *app) dialer() (dial.ContextDialer, error) { return dial.New(a.o.socks5, a.timeout()) }

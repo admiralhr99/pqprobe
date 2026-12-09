@@ -416,3 +416,51 @@ func TestGroupTable(t *testing.T) {
 		t.Errorf("unknown group: %v", err)
 	}
 }
+
+func TestLegacyProbeCoalescedRecordAndSSL3NoExtensions(t *testing.T) {
+	// SSL 3.0 ClientHello must not carry a TLS extensions vector.
+	var rnd [32]byte
+	ch := buildLegacyHello(VersionSSL30, "example.com", rnd)
+	r := &reader{b: ch[4:]}
+	if v := r.u16(); v != VersionSSL30 {
+		t.Fatalf("version %#x, want SSL 3.0", v)
+	}
+	r.take(32) // random
+	r.vec8()   // session_id
+	r.vec16()  // cipher_suites
+	r.vec8()   // compression_methods
+	if r.bad || !r.empty() {
+		t.Fatalf("SSL 3.0 ClientHello has trailing bytes (%d left, bad=%v)", len(r.b), r.bad)
+	}
+
+	// A legacy ServerHello with no extensions coalesced with a Certificate
+	// message in the same TLS record must still parse as accepted.
+	var sh builder
+	sh.u8(hsServerHello)
+	sh.vec24(func() {
+		sh.u16(VersionTLS10)
+		sh.raw(make([]byte, 32))
+		sh.vec8(func() {})
+		sh.u16(0x002f)
+		sh.u8(0)
+	})
+	var cert builder
+	cert.u8(hsCertificate)
+	cert.vec24(func() { cert.raw([]byte{0, 0, 0}) })
+	coalesced := tlsRecord(recHandshake, VersionTLS10, append(sh.b, cert.b...))
+
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	go func() {
+		_, _, _, _ = readRecord(bufio.NewReader(c2))
+		_, _ = c2.Write(coalesced)
+	}()
+	out, err := ProbeVersion(c1, VersionTLS10, "localhost")
+	if err != nil {
+		t.Fatalf("ProbeVersion: %v", err)
+	}
+	if !out.Accepted || out.ServerVersion != VersionTLS10 {
+		t.Fatalf("got %+v, want TLS 1.0 accepted", out)
+	}
+}

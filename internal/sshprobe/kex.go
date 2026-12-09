@@ -60,10 +60,13 @@ var hybridMethods = []kexMethod{
 }
 
 // controlMethods are classical methods used only to tell "the server refuses
-// pqprobe's hybrid exchange" apart from "the server refuses pqprobe".
+// pqprobe's hybrid exchange" apart from "the server refuses pqprobe", and to
+// fetch a verified host key for known_hosts when no runnable hybrid is offered.
 var controlMethods = []kexMethod{
 	{name: "curve25519-sha256", hash: sha256.New, curve: curveX25519},
 	{name: "curve25519-sha256@libssh.org", hash: sha256.New, curve: curveX25519},
+	{name: "ecdh-sha2-nistp256", hash: sha256.New, curve: curveP256},
+	{name: "ecdh-sha2-nistp384", hash: sha512.New384, curve: curveP384},
 }
 
 func hybridByName(name string) (kexMethod, bool) {

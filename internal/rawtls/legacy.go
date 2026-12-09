@@ -64,16 +64,18 @@ func buildLegacyHello(version uint16, serverName string, random [32]byte) []byte
 			}
 		})
 		b.vec8(func() { b.u8(0) })
-		b.vec16(func() {
-			if serverName != "" && version > VersionSSL30 {
-				b.ext(extServerName, func() {
-					b.vec16(func() {
-						b.u8(0)
-						b.vec16(func() { b.raw([]byte(serverName)) })
+		// SSL 3.0 has no extensions field (RFC 5746 uses TLS_EMPTY_RENEGOTIATION_INFO_SCSV
+		// in the cipher suite list instead); strict SSL 3.0 servers reject trailing extensions.
+		if version > VersionSSL30 {
+			b.vec16(func() {
+				if serverName != "" {
+					b.ext(extServerName, func() {
+						b.vec16(func() {
+							b.u8(0)
+							b.vec16(func() { b.raw([]byte(serverName)) })
+						})
 					})
-				})
-			}
-			if version > VersionSSL30 {
+				}
 				b.ext(extSupportedGroups, func() {
 					b.vec16(func() {
 						for _, g := range []uint16{GroupSecp256r1, GroupSecp384r1, GroupSecp521r1, GroupX25519} {
@@ -83,18 +85,18 @@ func buildLegacyHello(version uint16, serverName string, random [32]byte) []byte
 				})
 				b.ext(extECPointFormats, func() { b.vec8(func() { b.u8(0) }) })
 				b.ext(extExtendedMS, func() {})
-			}
-			if version >= VersionTLS12 {
-				b.ext(extSigAlgs, func() {
-					b.vec16(func() {
-						for _, s := range DefaultSigAlgs {
-							b.u16(s)
-						}
+				if version >= VersionTLS12 {
+					b.ext(extSigAlgs, func() {
+						b.vec16(func() {
+							for _, s := range DefaultSigAlgs {
+								b.u16(s)
+							}
+						})
 					})
-				})
-			}
-			b.ext(extRenegotiation, func() { b.vec8(func() {}) })
-		})
+				}
+				b.ext(extRenegotiation, func() { b.vec8(func() {}) })
+			})
+		}
 	})
 	return b.b
 }
@@ -117,12 +119,15 @@ func ProbeVersion(conn net.Conn, version uint16, serverName string) (*LegacyOutc
 		return out, err
 	}
 	br := bufio.NewReader(conn)
-	for i := 0; i < 4; i++ {
+	var hsBuf []byte
+	for i := 0; i < 8; i++ {
 		typ, _, body, err := readRecord(br)
 		if err != nil {
 			return out, err
 		}
-		out.RTT = time.Since(start)
+		if out.RTT == 0 {
+			out.RTT = time.Since(start)
+		}
 		switch typ {
 		case recAlert:
 			a, err := parseAlert(body)
@@ -132,10 +137,21 @@ func ProbeVersion(conn net.Conn, version uint16, serverName string) (*LegacyOutc
 			out.Alert = a
 			return out, nil
 		case recHandshake:
-			if len(body) < 4 || body[0] != hsServerHello {
+			hsBuf = append(hsBuf, body...)
+			if len(hsBuf) < 4 {
+				continue
+			}
+			if hsBuf[0] != hsServerHello {
 				return out, errors.New("first handshake message is not a ServerHello")
 			}
-			sh, err := parseServerHello(body[4:])
+			n := int(hsBuf[1])<<16 | int(hsBuf[2])<<8 | int(hsBuf[3])
+			if n > maxHandshakeMsg {
+				return out, errors.New("ServerHello length is implausible")
+			}
+			if len(hsBuf) < 4+n {
+				continue
+			}
+			sh, err := parseServerHello(hsBuf[4 : 4+n])
 			if err != nil {
 				return out, err
 			}

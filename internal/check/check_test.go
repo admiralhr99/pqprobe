@@ -27,6 +27,19 @@ func TestFailsOn(t *testing.T) {
 	}
 }
 
+func TestValidFailOn(t *testing.T) {
+	for _, good := range []string{"", "none", "classical", "partial", "unknown", "NONE", " Partial "} {
+		if !ValidFailOn(good) {
+			t.Errorf("ValidFailOn(%q) = false, want true", good)
+		}
+	}
+	for _, bad := range []string{"clasical", "pq", "all", "fail"} {
+		if ValidFailOn(bad) {
+			t.Errorf("ValidFailOn(%q) = true, want false", bad)
+		}
+	}
+}
+
 func TestFind(t *testing.T) {
 	r := New("tls", "x")
 	r.Add(Result{ID: "A", Status: Pass})

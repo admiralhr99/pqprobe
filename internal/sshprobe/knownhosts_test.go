@@ -91,6 +91,7 @@ func TestKnownHostsResult(t *testing.T) {
 		{"different key of the same type", khLineFor("srv.example", "ssh-ed25519", other), check.Warn, "man in the middle"},
 		{"only other key types", khLineFor("srv.example", "ecdsa-sha2-nistp256", other), check.Info, "only with other key types"},
 		{"revoked", "@revoked * ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob) + "\n", check.Fail, "@revoked"},
+		{"revoked after match still fails", khLineFor("srv.example", "ssh-ed25519", blob) + "@revoked * ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob) + "\n", check.Fail, "@revoked"},
 		{"negated pattern", khLineFor("*.example,!srv.example", "ssh-ed25519", other), check.Info, "not in known_hosts"},
 		{"certificate authority", "@cert-authority *.example ssh-ed25519 " + base64.StdEncoding.EncodeToString(other) + "\n", check.Info, "certificate authority"},
 		{"absent", khLineFor("elsewhere", "ssh-ed25519", other), check.Info, "not in known_hosts"},

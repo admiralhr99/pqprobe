@@ -169,10 +169,19 @@ func (r *Report) Find(id string) *Result {
 	return nil
 }
 
+// ValidFailOn reports whether threshold is a valid --fail-on value.
+func ValidFailOn(threshold string) bool {
+	switch strings.ToLower(strings.TrimSpace(threshold)) {
+	case "", "none", "classical", "partial", "unknown":
+		return true
+	}
+	return false
+}
+
 // FailsOn reports whether posture p violates the --fail-on threshold.
 // Thresholds: classical, partial, unknown, none.
 func FailsOn(p Posture, threshold string) bool {
-	switch strings.ToLower(threshold) {
+	switch strings.ToLower(strings.TrimSpace(threshold)) {
 	case "classical":
 		return p == PostureClassical
 	case "partial":

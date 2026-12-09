@@ -104,6 +104,9 @@ func SplitHostPort(s string, defPort int) (string, int, error) {
 		}
 		return "", 0, fmt.Errorf("target %q: %w", s, err)
 	}
+	if host == "" {
+		return "", 0, fmt.Errorf("target %q: empty host", s)
+	}
 	p, err := strconv.Atoi(port)
 	if err != nil || p < 1 || p > 65535 {
 		return "", 0, fmt.Errorf("target %q: invalid port %q", s, port)

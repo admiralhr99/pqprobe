@@ -286,7 +286,7 @@ func (a *app) tlsOptions(d dial.ContextDialer, t input.Target) tlsprobe.Options 
 		Timeout: a.timeoutFor(proto != ""), Dialer: d,
 		StartTLS: proto, Helo: a.o.helo,
 		Profile: a.profile(), PerTarget: a.o.perTarget, Retries: a.o.retries,
-		Score: a.o.score, Require: a.requirement(),
+		Score: a.o.score, Require: a.requirement(), Roots: a.roots,
 	}
 }
 

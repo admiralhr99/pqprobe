@@ -31,9 +31,13 @@ const (
 	GroupMLKEM512              uint16 = 0x0200
 	GroupMLKEM768              uint16 = 0x0201
 	GroupMLKEM1024             uint16 = 0x0202
+	GroupSecp256r1MLKEM512     uint16 = 0x11e9
+	GroupMLKEM512X25519        uint16 = 0x11ea
 	GroupSecp256r1MLKEM768     uint16 = 0x11eb
 	GroupX25519MLKEM768        uint16 = 0x11ec
 	GroupSecp384r1MLKEM1024    uint16 = 0x11ed
+	GroupCurveSM2MLKEM768      uint16 = 0x11ee
+	GroupMLKEM1024X448         uint16 = 0x11ef
 	GroupX25519Kyber768Draft00 uint16 = 0x6399
 )
 
@@ -57,9 +61,13 @@ var groupTable = []GroupInfo{
 	{GroupMLKEM512, "MLKEM512", ClassPure, 800, 768, true},
 	{GroupMLKEM768, "MLKEM768", ClassPure, 1184, 1088, true},
 	{GroupMLKEM1024, "MLKEM1024", ClassPure, 1568, 1568, true},
+	{GroupSecp256r1MLKEM512, "SecP256r1MLKEM512", ClassHybrid, 65 + 800, 65 + 768, false},
+	{GroupMLKEM512X25519, "MLKEM512X25519", ClassHybrid, 800 + 32, 768 + 32, false},
 	{GroupSecp256r1MLKEM768, "SecP256r1MLKEM768", ClassHybrid, 65 + 1184, 65 + 1088, true},
 	{GroupX25519MLKEM768, "X25519MLKEM768", ClassHybrid, 1184 + 32, 1088 + 32, true},
 	{GroupSecp384r1MLKEM1024, "SecP384r1MLKEM1024", ClassHybrid, 97 + 1568, 97 + 1568, true},
+	{GroupCurveSM2MLKEM768, "curveSM2MLKEM768", ClassHybrid, 65 + 1184, 65 + 1088, false},
+	{GroupMLKEM1024X448, "MLKEM1024X448", ClassHybrid, 1568 + 56, 1568 + 56, false},
 	{GroupX25519Kyber768Draft00, "X25519Kyber768Draft00", ClassObsolete, 32 + 1184, 32 + 1088, true},
 }
 
@@ -141,9 +149,30 @@ func SigIsPQ(id uint16) bool {
 
 // TLS 1.3 cipher suites this client can decrypt.
 const (
-	SuiteAES128GCMSHA256 uint16 = 0x1301
-	SuiteAES256GCMSHA384 uint16 = 0x1302
+	SuiteAES128GCMSHA256        uint16 = 0x1301
+	SuiteAES256GCMSHA384        uint16 = 0x1302
+	SuiteChaCha20Poly1305SHA256 uint16 = 0x1303
 )
+
+// TLS 1.3 certificate compression algorithms (RFC 8879).
+const (
+	CertCompZlib   uint16 = 1
+	CertCompBrotli uint16 = 2
+	CertCompZstd   uint16 = 3
+)
+
+// CertCompName returns a readable name for an RFC 8879 compression algorithm.
+func CertCompName(id uint16) string {
+	switch id {
+	case CertCompZlib:
+		return "zlib"
+	case CertCompBrotli:
+		return "brotli"
+	case CertCompZstd:
+		return "zstd"
+	}
+	return fmt.Sprintf("0x%04x", id)
+}
 
 const versionTLS13 uint16 = 0x0304
 

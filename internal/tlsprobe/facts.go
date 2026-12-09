@@ -39,15 +39,25 @@ func chainResults(ch *certinfo.Chain) []check.Result {
 func chainResult(ch *certinfo.Chain) check.Result {
 	res := check.Result{ID: "TLS-CERT-CHAIN", Title: "Weakest non-root certificate in the served chain"}
 	w := ch.Certs[ch.WeakestIndex]
+	roots := "this machine's system roots"
+	if ch.CustomRoots {
+		roots = "this machine's system roots plus the --ca-cert bundle"
+	}
 	trust := ""
 	switch {
 	case ch.TrustChecked && ch.Trusted:
-		trust = "; the chain verifies against this machine's system roots"
+		trust = "; the chain verifies against " + roots
 	case ch.TrustChecked:
-		trust = "; the chain does NOT verify against this machine's system roots (" + ch.TrustErr + ")"
+		trust = "; the chain does NOT verify against " + roots + " (" + ch.TrustErr + ")"
 		if ch.MissingIssuer {
 			trust += "; the server did not send the leaf's issuer certificate, so the chain is incomplete as served"
 		}
+	}
+	switch {
+	case ch.HostnameChecked && ch.HostnameErr == "":
+		trust += "; the leaf covers " + ch.Hostname
+	case ch.HostnameChecked:
+		trust += "; the leaf does NOT cover " + ch.Hostname + " (" + ch.HostnameErr + ")"
 	}
 	res.Detail = fmt.Sprintf("%s; weakest non-root link %s (%s)%s", ch.Describe(), w.KeyAlg, w.Tier, trust)
 	switch ch.Weakest {
@@ -61,8 +71,11 @@ func chainResult(ch *certinfo.Chain) check.Result {
 			break
 		}
 		res.Status = check.Pass
-	case certinfo.TierInterim, certinfo.TierRSA2048:
+	case certinfo.TierInterim:
 		res.Status = check.Info
+	case certinfo.TierRSA2048:
+		res.Status = check.Info
+		res.Fix = "Ask the CA for P-384 or RSA 3072+ intermediates and use a P-384 or RSA 3072+ leaf key where CNSA alignment matters."
 	case certinfo.TierClassicalEC:
 		res.Status = check.Info
 		res.Fix = "Ask the CA for P-384 (or RSA 3072+) intermediates and use a P-384 leaf key where the policy matters; a post-quantum certificate chain is not available from public CAs yet."
@@ -84,7 +97,7 @@ func lifetimeResult(ch *certinfo.Chain) check.Result {
 	days := leaf.Days()
 	issued := leaf.NotBefore
 	maxDays := certinfo.MaxLifetimeDays(issued)
-	public := ch.TrustChecked && ch.Trusted
+	public := ch.TrustChecked && ch.SystemTrusted
 	renew := "Automate issuance and renewal (ACME); public CAs issue at most 200 days now, 100 days from 2027-03-15 and 47 days from 2029-03-15."
 	switch {
 	case ch.Expired:
@@ -108,6 +121,11 @@ func lifetimeResult(ch *certinfo.Chain) check.Result {
 	case public:
 		res.Status = check.Warn
 		res.Detail = fmt.Sprintf("%d days exceeds the %d-day maximum for a publicly trusted certificate issued on %s", days, maxDays, issued.Format("2006-01-02"))
+		res.Fix = renew
+	case ch.TrustChecked && ch.Trusted:
+		res.Status = check.Info
+		res.Detail = fmt.Sprintf("%d days, longer than the %d days public CAs may issue; the chain verifies only through the --ca-cert bundle "+
+			"(a private CA), so the public limit is not applied", days, maxDays)
 		res.Fix = renew
 	case ch.TrustChecked:
 		res.Status = check.Info

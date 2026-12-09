@@ -137,6 +137,7 @@ func (r *runner) phase2() {
 			r.rawHS(rawPure512, single(rawtls.GroupMLKEM512), rawtls.Options{})
 			r.rawHS(rawKyber, single(rawtls.GroupX25519Kyber768Draft00), rawtls.Options{})
 			r.rawHS(rawMLDSA, rawtls.Hello{Groups: x25519, Shares: x25519, SigAlgs: rawtls.MLDSASigAlgs}, verify)
+			r.rawHS(rawCertComp, rawtls.Hello{Groups: x25519, Shares: x25519, CompressCertAlgs: []uint16{rawtls.CertCompBrotli, rawtls.CertCompZstd, rawtls.CertCompZlib}}, verify)
 			r.legacyHS("ssl3", rawtls.VersionSSL30)
 		}
 	}
@@ -435,11 +436,26 @@ func assemble(r *runner, rep *check.Report) {
 	if ro, ran := r.rawOut(rawMLDSA); ran {
 		rep.Add(mldsaResult(ro, tls13Seen, tls12Only))
 	}
+	if ro, ran := r.rawOut(rawCertComp); ran {
+		rep.Add(certCompResult(ro, tls13Seen, tls12Only))
+	}
 	if ro, ran := r.rawOut(rawKyber); ran {
 		rep.Add(kyberDraftResult(ro, attrib, tls12Only))
 	}
 	if ro, ran := r.rawOut(rawBigCH); ran {
 		hy, hyRan := r.goOut(kexKey(Hybrids[0]))
+		// Any ML-KEM-768 hybrid that died without a TLS answer is the one to
+		// explain. SecP384r1MLKEM1024 is left out: its ClientHello (about 2 KB)
+		// is larger than the padded one, so the padded answer says nothing about it.
+		for _, g := range Hybrids {
+			if g.curve == tls.SecP384r1MLKEM1024 {
+				continue
+			}
+			if oc, ok := r.goOut(kexKey(g)); ok && oc.err != nil && !tlsSpoke(oc.err) && transient(oc.err) {
+				hy, hyRan = oc, true
+				break
+			}
+		}
 		_, baseline := r.smallBaseline()
 		rep.Add(largeCHResult(baseline, ro, hy, hyRan))
 	}
@@ -463,14 +479,22 @@ func assemble(r *runner, rep *check.Report) {
 	}
 	var chain *certinfo.Chain
 	if der := chainDER(certState, r); len(der) > 0 {
-		chain = certinfo.Analyze(der, certinfo.Options{Verify: !r.quick() || o.Score})
+		// The name check uses the SNI name (or a DNS host). A bare IP target
+		// without --sni is not checked: few certificates list IP addresses, and
+		// the server picked its certificate without a name to go on.
+		chain = certinfo.Analyze(der, certinfo.Options{Verify: !r.quick() || o.Score, Roots: o.Roots, DNSName: o.sni()})
 	}
-	if okState != nil {
-		rep.Add(certInfo(okState))
-		rep.Add(chainP256(okState))
+	if certState != nil {
+		rep.Add(certInfo(certState))
+		rep.Add(chainP256(certState))
 	}
 	for _, res := range chainResults(chain) {
 		rep.Add(res)
+	}
+	if r.certRequested() {
+		rep.Note("the server asked for a client certificate (mutual TLS) and pqprobe presents none: TLS 1.3 key-exchange results stand, " +
+			"because the server's Finished is verified before it checks the client, but a TLS 1.2 handshake the server aborts may have failed " +
+			"for the missing certificate rather than for its key exchange")
 	}
 	if o.Require != "" {
 		rep.Add(requireResult(o.Require, mode))

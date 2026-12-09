@@ -202,13 +202,24 @@ func TestOracleHybridMethodsAndHostKeys(t *testing.T) {
 
 func TestOracleClassicalControl(t *testing.T) {
 	sshd, keygen := oracleTools(t)
-	port, why := startSSHD(t, sshd, []string{oracleHostKeys(t, keygen)["ed25519"]}, "curve25519-sha256")
-	if why != "" {
-		t.Skip(why)
+	key := oracleHostKeys(t, keygen)["ed25519"]
+	wantLen := map[string]int{
+		"curve25519-sha256":            32,
+		"curve25519-sha256@libssh.org": 32,
+		"ecdh-sha2-nistp256":           65,
+		"ecdh-sha2-nistp384":           97,
 	}
-	ex := runExchange(context.Background(), oracleOpts(port), controlMethods[0], nil)
-	if ex.outcome != OutcomeVerified || ex.replyLen != 32 {
-		t.Fatalf("%+v", ex)
+	for _, m := range controlMethods {
+		t.Run(m.name, func(t *testing.T) {
+			port, why := startSSHD(t, sshd, []string{key}, m.name)
+			if why != "" {
+				t.Skip(why)
+			}
+			ex := runExchange(context.Background(), oracleOpts(port), m, nil)
+			if ex.outcome != OutcomeVerified || ex.replyLen != wantLen[m.name] {
+				t.Fatalf("%+v", ex)
+			}
+		})
 	}
 }
 

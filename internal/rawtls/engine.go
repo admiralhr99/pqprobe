@@ -51,6 +51,7 @@ type Outcome struct {
 	SigCheck            string
 	SigCheckErr         string
 	Chain               [][]byte
+	CertCompression     uint16 // RFC 8879 algorithm if server sent CompressedCertificate
 	ALPN                string
 	ServerGroups        []uint16 // supported_groups the server listed in EncryptedExtensions
 	ClientCertRequested bool
@@ -348,6 +349,15 @@ func verifyFlight(conn net.Conn, s *session, sp suiteParams, secret, tr []byte, 
 				return violation(err.Error())
 			}
 			out.Chain = chain
+		case hsCompressedCert:
+			alg, chain, err := parseCompressedCertificate(body)
+			if err != nil {
+				return violation(err.Error())
+			}
+			out.CertCompression = alg
+			if len(chain) > 0 {
+				out.Chain = chain
+			}
 		case hsCertificateVerify:
 			cv := &reader{b: body}
 			out.SigScheme = cv.u16()
@@ -360,6 +370,10 @@ func verifyFlight(conn net.Conn, s *session, sp suiteParams, secret, tr []byte, 
 				leaf = out.Chain[0]
 			}
 			out.SigCheck, out.SigCheckErr = checkCertVerify(leaf, out.SigScheme, sig, sp.hash, tr)
+			if leaf == nil && out.CertCompression != 0 {
+				out.SigCheckErr = "the certificate was sent " + CertCompName(out.CertCompression) +
+					"-compressed (RFC 8879) and pqprobe inflates only zlib, so the chain is unknown"
+			}
 		case hsFinished:
 			if !hmac.Equal(k.finishedMAC(k.sHS, tr), body) {
 				out.FinishedErr = "server Finished did not verify: the server derived a different secret"
