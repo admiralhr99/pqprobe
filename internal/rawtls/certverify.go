@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -80,6 +81,10 @@ func verifySig(pub any, scheme uint16, content, sig []byte) error {
 		k, ok := pub.(*ecdsa.PublicKey)
 		if !ok {
 			return fmt.Errorf("the scheme is %s but the leaf key is %T", SigName(scheme), pub)
+		}
+		wantCurve := map[uint16]elliptic.Curve{SigECDSAP256SHA256: elliptic.P256(), SigECDSAP384SHA384: elliptic.P384(), SigECDSAP521SHA512: elliptic.P521()}[scheme]
+		if k.Curve != wantCurve {
+			return fmt.Errorf("the scheme is %s but the leaf key uses %s", SigName(scheme), k.Curve.Params().Name)
 		}
 		h := map[uint16]func() hash.Hash{SigECDSAP256SHA256: sha256.New, SigECDSAP384SHA384: sha512.New384, SigECDSAP521SHA512: sha512.New}[scheme]
 		if !ecdsa.VerifyASN1(k, digest(h), sig) {

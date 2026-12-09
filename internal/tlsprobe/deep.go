@@ -27,6 +27,7 @@ const (
 	rawPure512   = "pure512"
 	rawKyber     = "kyber-draft"
 	rawMLDSA     = "mldsa"
+	rawCertComp  = "cert-compression"
 	rawPrefA     = "pref-hybrid-first"
 	rawPrefB     = "pref-x25519-first"
 	rawHRR       = "hrr-upgrade"
@@ -397,4 +398,30 @@ func classicalVerdict(ro rawOutcome) (accepted, refused bool) {
 		return true, false
 	}
 	return false, ro.refused()
+}
+
+// certCompResult reports whether the server uses RFC 8879 TLS 1.3 certificate
+// compression (brotli, zstd or zlib), which helps keep large ML-DSA certificate
+// chains from triggering extra round trips or middlebox fragmentation.
+func certCompResult(ro rawOutcome, tls13Seen, tls12Only bool) check.Result {
+	res := check.Result{ID: "TLS-CERT-COMPRESSION", Title: "TLS 1.3 certificate compression (RFC 8879)", Raw: rawText(ro)}
+	o := ro.out
+	switch {
+	case tls12Only:
+		res.Status, res.Evidence, res.Raw = check.Info, check.EvidenceDerived, ""
+		res.Detail = "not applicable: certificate compression requires TLS 1.3"
+	case ro.completed() && o.CertCompression != 0:
+		res.Status, res.Evidence = check.Pass, check.EvidenceHandshake
+		res.Detail = "supported: server compressed its certificate message with " + rawtls.CertCompName(o.CertCompression) + " (helps keep large post-quantum chains compact)"
+	case ro.completed():
+		res.Status, res.Evidence = check.Info, check.EvidenceHandshake
+		res.Detail = "not used: server sent an uncompressed Certificate message (advisory; RFC 8879 compression reduces the size of large post-quantum certificate chains)"
+		res.Fix = "Enable TLS 1.3 certificate compression (brotli or zstd) where your TLS stack supports RFC 8879."
+	case ro.refused() && tls13Seen:
+		res.Status, res.Evidence = check.Info, check.EvidenceAlert
+		res.Detail = "server refused the compress_certificate extension"
+	default:
+		return inconclusive(res, rawText(ro))
+	}
+	return res
 }

@@ -74,7 +74,7 @@ Global flags (every command accepts them): `--format text|json|jsonl|csv|html` (
 Probe flags:
 
 - `tls`, `ssh` and `scan`: `--profile quick|standard|thorough`, `--concurrency N`, `--retries N` (extra attempts after a timeout, reset or early close; default 1, so up to 2 connections per probe), `--all-ips`.
-- `tls` and `scan` only: `--per-target N`, `--require hybrid|pq-only`, `--score`, `--sni NAME`, `--control-host H` (repeat or comma-separate; default `cloudflare.com,www.google.com`), `--no-control`, `--helo NAME`.
+- `tls` and `scan` only: `--per-target N`, `--require hybrid|pq-only`, `--score`, `--sni NAME`, `--ca-cert FILE` (extra roots, added to the system ones), `--control-host H` (repeat or comma-separate; default `cloudflare.com,www.google.com`), `--no-control`, `--helo NAME`.
 - `ssh` and `scan`: `--known-hosts FILE` (default `~/.ssh/known_hosts` when it exists; `none` turns it off).
 - `--starttls PROTO` is on `tls`; `scan` takes the protocol in the target. `-i FILE` and `--nmap FILE` are on `scan`.
 - `local`: `--ssh-host H`, `--sshd`, `--sshd-config FILE`, `--sshd-match user=U,host=H,addr=A` (either of the last two implies `--sshd`).

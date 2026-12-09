@@ -205,3 +205,21 @@ func (r *runner) oldOut(name string) (legacyOutcome, bool) {
 	}
 	return legacyOutcome{err: errSkipped}, false
 }
+
+// certRequested reports whether any handshake, crypto/tls or raw, met a
+// CertificateRequest from the server.
+func (r *runner) certRequested() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, oc := range r.gos {
+		if oc.certReq {
+			return true
+		}
+	}
+	for _, ro := range r.raw {
+		if ro.out != nil && ro.out.ClientCertRequested {
+			return true
+		}
+	}
+	return false
+}

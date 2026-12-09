@@ -2,6 +2,7 @@ package tlsprobe
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"strconv"
@@ -81,11 +82,12 @@ type Options struct {
 	StartTLS starttls.Protocol
 	Helo     string // EHLO name for StartTLS smtp; starttls.DefaultHelo when empty
 
-	Profile   Profile // quick, standard (default) or thorough
-	PerTarget int     // concurrent handshakes against this target (default 8)
-	Retries   int     // extra attempts after a timeout, reset or EOF; alerts are never retried
-	Score     bool    // compute the 100-point score
-	Require   string  // "", RequireHybrid or RequirePQOnly: adds TLS-REQUIRE
+	Profile   Profile        // quick, standard (default) or thorough
+	PerTarget int            // concurrent handshakes against this target (default 8)
+	Retries   int            // extra attempts after a timeout, reset or EOF; alerts are never retried
+	Score     bool           // compute the 100-point score
+	Require   string         // "", RequireHybrid or RequirePQOnly: adds TLS-REQUIRE
+	Roots     *x509.CertPool // optional custom CA roots for certificate verification
 
 	sem chan struct{} // set by Probe: bounds concurrent handshakes
 }

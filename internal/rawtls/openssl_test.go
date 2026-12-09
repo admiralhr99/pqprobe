@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -115,6 +116,59 @@ func TestOpenSSLKeyExchange(t *testing.T) {
 				t.Fatalf("server Finished did not verify: %q %q", out.FinishedErr, out.Violation)
 			}
 		})
+	}
+}
+
+// A server limited to TLS_CHACHA20_POLY1305_SHA256 is decrypted with the
+// built-in ChaCha20-Poly1305 and its Finished verified.
+func TestOpenSSLChaCha20Poly1305(t *testing.T) {
+	bin := opensslBin(t)
+	certs := makeCerts(t, bin)
+	addr := startOpenSSL(t, bin, "-cert", certs.ecCert, "-key", certs.ecKey, "-groups", "X25519MLKEM768", "-ciphersuites", "TLS_CHACHA20_POLY1305_SHA256")
+	h := Hello{ServerName: "localhost", Groups: []uint16{GroupX25519MLKEM768}, Shares: []uint16{GroupX25519MLKEM768}}
+	out, err := Handshake(dialTest(t, addr), h, Options{VerifyFinished: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Suite != SuiteChaCha20Poly1305SHA256 || !out.KeyExchangeOK || out.SigCheck != SigCheckVerified {
+		t.Fatalf("suite %#04x, key exchange ok=%v (%q %q), signature %q %q", out.Suite, out.KeyExchangeOK, out.FinishedErr, out.Violation, out.SigCheck, out.SigCheckErr)
+	}
+}
+
+// Offering compress_certificate must not break a handshake with a server that
+// does not compress. When OpenSSL is built with zlib (Homebrew's is not) it
+// sends a CompressedCertificate: the chain is inflated, the CertificateVerify
+// checked against it and the Finished verified over the compressed message.
+// The compressed path is also checked live against brotli, zstd and zlib
+// servers (docs/tls.md).
+func TestOpenSSLCertificateCompression(t *testing.T) {
+	bin := opensslBin(t)
+	certs := makeCerts(t, bin)
+	addr := startOpenSSL(t, bin, "-cert", certs.ecCert, "-key", certs.ecKey, "-groups", "X25519")
+	h := Hello{ServerName: "localhost", Groups: []uint16{GroupX25519}, Shares: []uint16{GroupX25519}, CompressCertAlgs: []uint16{CertCompBrotli, CertCompZstd, CertCompZlib}}
+	out, err := Handshake(dialTest(t, addr), h, Options{VerifyFinished: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.KeyExchangeOK {
+		t.Fatalf("key exchange: %q %q alert %v", out.FinishedErr, out.Violation, out.Alert)
+	}
+	t.Run("compressed", func(t *testing.T) {
+		switch out.CertCompression {
+		case 0:
+			t.Skip("this OpenSSL build sent an uncompressed Certificate (built without zlib, brotli and zstd)")
+		case CertCompZlib:
+			if len(out.Chain) == 0 || out.SigCheck != SigCheckVerified {
+				t.Fatalf("zlib: chain %d, signature %q %q", len(out.Chain), out.SigCheck, out.SigCheckErr)
+			}
+		default:
+			if !strings.Contains(out.SigCheckErr, "-compressed") {
+				t.Fatalf("%s: the signature note must name the compression: %q", CertCompName(out.CertCompression), out.SigCheckErr)
+			}
+		}
+	})
+	if out.CertCompression == 0 && (len(out.Chain) == 0 || out.SigCheck != SigCheckVerified) {
+		t.Fatalf("uncompressed: chain %d, signature %q %q", len(out.Chain), out.SigCheck, out.SigCheckErr)
 	}
 }
 

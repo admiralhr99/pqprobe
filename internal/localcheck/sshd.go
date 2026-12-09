@@ -133,7 +133,7 @@ func SSHD(ctx context.Context, run sysrun.Runner, o SSHDOptions) *check.Report {
 	switch {
 	case len(types) == 0 || unread > 0 && len(pqKeys) == 0:
 		rep.Auth = check.AuthUnknown
-	case len(pqKeys) > 0 && len(classical) == 0 && len(pqHKAlgs) > 0:
+	case len(pqKeys) > 0 && len(classical) == 0 && unread == 0 && len(pqHKAlgs) > 0:
 		rep.Auth = check.AuthPQ
 	case len(pqKeys) > 0 && len(pqHKAlgs) > 0:
 		rep.Auth = check.AuthPQAvailable

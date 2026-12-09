@@ -216,9 +216,22 @@ func TestVerifyAgainstRoots(t *testing.T) {
 	pool.AddCert(root.cert)
 	chain := [][]byte{leaf.der, inter.der}
 
-	c := Analyze(chain, Options{Verify: true, Roots: pool})
-	if !c.TrustChecked || !c.Trusted || c.TrustErr != "" {
+	c := Analyze(chain, Options{Verify: true, Roots: pool, DNSName: "leaf.test"})
+	if !c.TrustChecked || !c.Trusted || c.TrustErr != "" || !c.CustomRoots {
 		t.Fatalf("trusted chain: %+v", c)
+	}
+	if !c.HostnameChecked || c.HostnameErr != "" {
+		t.Fatalf("leaf.test is in the SANs: %+v", c)
+	}
+
+	// A name the leaf does not cover is reported on its own: the chain still
+	// verifies, so trust (and the public-CA lifetime rule) are unaffected.
+	c = Analyze(chain, Options{Verify: true, Roots: pool, DNSName: "wrong.test"})
+	if !c.TrustChecked || !c.Trusted || !c.HostnameChecked || c.HostnameErr == "" {
+		t.Fatalf("hostname mismatch must be separate from trust: %+v", c)
+	}
+	if c = Analyze(chain, Options{Verify: true, Roots: pool}); c.HostnameChecked {
+		t.Fatalf("no name given, nothing to check: %+v", c)
 	}
 
 	other := x509.NewCertPool()

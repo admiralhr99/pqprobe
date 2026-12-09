@@ -72,6 +72,9 @@ func IsHybrid(c tls.CurveID) bool {
 type outcome struct {
 	state *tls.ConnectionState
 	err   error
+	// certReq is set when the server sent a CertificateRequest (mutual TLS);
+	// pqprobe answered it with no certificate.
+	certReq bool
 }
 
 func handshake(ctx context.Context, o Options, curves []tls.CurveID, minV, maxV uint16) outcome {
@@ -108,9 +111,12 @@ func handshakeOnce(ctx context.Context, o Options, curves []tls.CurveID, minV, m
 		return outcome{err: err}
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
+	certReq := false
 	cfg := &tls.Config{
 		ServerName:       o.sni(),
 		MinVersion:       minV,
@@ -119,13 +125,20 @@ func handshakeOnce(ctx context.Context, o Options, curves []tls.CurveID, minV, m
 		CipherSuites:     suites,
 		// Probing key exchange support, not authenticating the server.
 		InsecureSkipVerify: true, //nolint:gosec
+		// Note a CertificateRequest and answer it with no certificate, which is
+		// what crypto/tls sends without this callback. It runs inside
+		// HandshakeContext, on this goroutine.
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			certReq = true
+			return &tls.Certificate{}, nil
+		},
 	}
 	tc := tls.Client(conn, cfg)
 	if err := tc.HandshakeContext(ctx); err != nil {
-		return outcome{err: err}
+		return outcome{err: err, certReq: certReq}
 	}
 	st := tc.ConnectionState()
-	return outcome{state: &st}
+	return outcome{state: &st, certReq: certReq}
 }
 
 // rejectAlerts are the TLS alerts a server sends for an unsupported group:
@@ -219,9 +232,12 @@ func certInfo(st *tls.ConnectionState) check.Result {
 		total += len(c.Raw)
 	}
 	kt := leaf.PublicKeyAlgorithm.String()
+	rsaUnder3072 := false
 	switch k := leaf.PublicKey.(type) {
 	case *rsa.PublicKey:
-		kt = fmt.Sprintf("RSA-%d", k.N.BitLen())
+		bits := k.N.BitLen()
+		kt = fmt.Sprintf("RSA-%d", bits)
+		rsaUnder3072 = bits < 3072
 	case *ecdsa.PublicKey:
 		kt = "ECDSA-" + k.Curve.Params().Name
 	case ed25519.PublicKey:
@@ -232,6 +248,9 @@ func certInfo(st *tls.ConnectionState) check.Result {
 	if strings.Contains(kt, "P-256") || kt == "Ed25519" {
 		res.Detail += "; 256-bit curve and EdDSA keys are inventory items in the NSA advisory of 2026-12-02 (P-384 or RSA-3072+ are the interim keys it names)"
 		res.Fix = "Request an ECDSA P-384 (or RSA 3072+) certificate; with ACME the key type of the CSR decides, and Let's Encrypt issues both P-256 and P-384 end-entity certificates."
+	} else if rsaUnder3072 {
+		res.Detail += "; RSA keys under 3072 bits are outside CNSA guidance (P-384 or RSA-3072+ are the interim keys it names)"
+		res.Fix = "Request an ECDSA P-384 or RSA 3072+ certificate where CNSA alignment matters."
 	}
 	return res
 }
@@ -376,6 +395,8 @@ func ApplyControlFailure(r *check.Report, cause error) {
 		case res.Status == check.Warn && (res.ID == "TLS-HRR-FORCED" || res.ID == "TLS-LARGE-CH"):
 			demote(res)
 		case res.Status == check.Pass && (res.ID == "TLS-10-ACCEPTED" || res.ID == "TLS-11-ACCEPTED" || res.ID == "TLS-SSL3-ACCEPTED"):
+			demote(res)
+		case res.Status == check.Pass && res.ID == "TLS-12-RSA-KEX" && res.Evidence == check.EvidenceAlert:
 			demote(res)
 		}
 	}

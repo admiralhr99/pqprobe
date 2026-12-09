@@ -22,6 +22,8 @@ func suiteFor(id uint16) (suiteParams, bool) {
 		return suiteParams{id, 16, sha256.New}, true
 	case SuiteAES256GCMSHA384:
 		return suiteParams{id, 32, sha512.New384}, true
+	case SuiteChaCha20Poly1305SHA256:
+		return suiteParams{id, 32, sha256.New}, true
 	}
 	return suiteParams{}, false
 }
@@ -121,11 +123,19 @@ type recCipher struct {
 func newRecCipher(sp suiteParams, secret []byte) (*recCipher, error) {
 	key := expandLabel(sp.hash, secret, "key", nil, sp.keyLen)
 	iv := expandLabel(sp.hash, secret, "iv", nil, 12)
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
+	var (
+		aead cipher.AEAD
+		err  error
+	)
+	if sp.id == SuiteChaCha20Poly1305SHA256 {
+		aead, err = newChaCha20Poly1305(key)
+	} else {
+		var block cipher.Block
+		block, err = aes.NewCipher(key)
+		if err == nil {
+			aead, err = cipher.NewGCM(block)
+		}
 	}
-	aead, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, err
 	}

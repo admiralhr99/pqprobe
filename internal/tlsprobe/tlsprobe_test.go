@@ -120,6 +120,9 @@ func TestProbeTLS12Only(t *testing.T) {
 	if s := status(t, r, "TLS-13"); s != check.Fail {
 		t.Fatalf("TLS-13 = %s, want fail", s)
 	}
+	if r.Find("TLS-CERT") == nil || r.Find("TLS-CHAIN-P256-CA") == nil {
+		t.Fatalf("TLS 1.2-only server should still report TLS-CERT and TLS-CHAIN-P256-CA: %+v", r.Results)
+	}
 }
 
 // A server whose highest version is TLS 1.0 answers newer hellos with a TLS
@@ -221,6 +224,7 @@ func TestApplyControlFailure(t *testing.T) {
 	r := check.New("tls", "x:443")
 	r.Posture = check.PostureClassical
 	r.Add(check.Result{ID: "TLS-KEX-X25519MLKEM768", Status: check.Fail, Detail: "server rejected"})
+	r.Add(check.Result{ID: "TLS-12-RSA-KEX", Status: check.Pass, Evidence: check.EvidenceAlert, Detail: "refused"})
 	r.Add(check.Result{ID: "TLS-13", Status: check.Pass})
 	ApplyControlFailure(r, fmt.Errorf("boom"))
 	if r.Posture != check.PostureUnknown {
@@ -229,10 +233,40 @@ func TestApplyControlFailure(t *testing.T) {
 	if r.Find("TLS-KEX-X25519MLKEM768").Status != check.Unknown {
 		t.Fatal("fail should be downgraded to unknown")
 	}
+	if r.Find("TLS-12-RSA-KEX").Status != check.Unknown {
+		t.Fatal("alert-based TLS-12-RSA-KEX pass should be downgraded to unknown")
+	}
 	if r.Find("TLS-13").Status != check.Pass {
 		t.Fatal("non-KEX results must be untouched")
 	}
 	if len(r.Notes) == 0 {
 		t.Fatal("expected a note")
+	}
+}
+
+// A server that demands a client certificate: in TLS 1.3 the client has
+// verified the server's Finished before the server rejects it, so the hybrid
+// result stands and the report carries the mutual-TLS note.
+func TestProbeMutualTLSServer(t *testing.T) {
+	port := startServer(t, &tls.Config{ClientAuth: tls.RequireAnyClientCert})
+	r := probe(t, port)
+	if s := status(t, r, "TLS-KEX-X25519MLKEM768"); s != check.Pass {
+		t.Fatalf("X25519MLKEM768 = %s; results %+v", s, r.Results)
+	}
+	found := false
+	for _, n := range r.Notes {
+		found = found || strings.Contains(n, "client certificate (mutual TLS)")
+	}
+	if !found {
+		t.Fatalf("mutual-TLS note missing: %q", r.Notes)
+	}
+
+	o := Options{Host: "127.0.0.1", Port: port, Timeout: 3 * time.Second, Dialer: &net.Dialer{}}
+	if oc := handshake(context.Background(), o, nil, tls.VersionTLS12, tls.VersionTLS12); !oc.certReq || oc.err == nil {
+		t.Fatalf("TLS 1.2 with a required certificate must fail and record the request: %+v", oc)
+	}
+	plain := Options{Host: "127.0.0.1", Port: startServer(t, &tls.Config{}), Timeout: 3 * time.Second, Dialer: &net.Dialer{}}
+	if oc := handshake(context.Background(), plain, nil, tls.VersionTLS13, tls.VersionTLS13); oc.certReq || oc.err != nil {
+		t.Fatalf("no CertificateRequest from a plain server: %+v", oc)
 	}
 }

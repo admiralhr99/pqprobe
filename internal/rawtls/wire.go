@@ -2,6 +2,8 @@ package rawtls
 
 import (
 	"bufio"
+	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -23,6 +25,7 @@ const (
 	hsCertificateRequest  byte = 13
 	hsCertificateVerify   byte = 15
 	hsFinished            byte = 20
+	hsCompressedCert      byte = 25
 	hsMessageHash         byte = 254
 
 	extServerName        uint16 = 0
@@ -32,6 +35,7 @@ const (
 	extALPN              uint16 = 16
 	extPadding           uint16 = 21
 	extExtendedMS        uint16 = 23
+	extCompressCert      uint16 = 27
 	extSupportedVersions uint16 = 43
 	extCookie            uint16 = 44
 	extPSKModes          uint16 = 45
@@ -134,7 +138,7 @@ func (r *reader) empty() bool   { return len(r.b) == 0 }
 // Hello describes a TLS 1.3 ClientHello.
 type Hello struct {
 	ServerName string
-	Suites     []uint16 // default: the two AES-GCM suites
+	Suites     []uint16 // default: AES-GCM and ChaCha20-Poly1305 TLS 1.3 suites
 	Groups     []uint16 // supported_groups, in client preference order
 	// Shares lists the groups to send a key_share for, in this order. An empty
 	// list sends an empty key_share extension, which forces a HelloRetryRequest.
@@ -148,14 +152,16 @@ type Hello struct {
 	// PadTo pads the ClientHello message to at least this many bytes with the
 	// RFC 7685 padding extension. Keep it below 16000 so it fits one record.
 	PadTo int
+	// CompressCertAlgs advertises RFC 8879 certificate compression algorithms.
+	CompressCertAlgs []uint16
 }
 
 func (h *Hello) withDefaults() {
 	if len(h.Suites) == 0 {
-		h.Suites = []uint16{SuiteAES128GCMSHA256, SuiteAES256GCMSHA384}
+		h.Suites = []uint16{SuiteAES128GCMSHA256, SuiteAES256GCMSHA384, SuiteChaCha20Poly1305SHA256}
 		if slices.Contains(h.Versions, VersionTLS12) {
-			// ECDHE GCM suites, so a TLS 1.2 server has something to pick.
-			h.Suites = append(h.Suites, 0xc02b, 0xc02f, 0xc02c, 0xc030)
+			// ECDHE GCM/ChaCha20 suites, so a TLS 1.2 server has something to pick.
+			h.Suites = append(h.Suites, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca8, 0xcca9)
 		}
 	}
 	if len(h.SigAlgs) == 0 {
@@ -224,6 +230,15 @@ func buildClientHello(h *Hello, random [32]byte, sid []byte, shares []*keyShare,
 						b.vec16(func() {
 							for _, p := range h.ALPN {
 								b.vec8(func() { b.raw([]byte(p)) })
+							}
+						})
+					})
+				}
+				if len(h.CompressCertAlgs) > 0 {
+					b.ext(extCompressCert, func() {
+						b.vec8(func() {
+							for _, a := range h.CompressCertAlgs {
+								b.u16(a)
 							}
 						})
 					})
@@ -390,6 +405,37 @@ func parseCertificate(body []byte) ([][]byte, error) {
 		return nil, errors.New("malformed Certificate message")
 	}
 	return chain, nil
+}
+
+// parseCompressedCertificate parses an RFC 8879 CompressedCertificate body.
+// When the algorithm is zlib it also decompresses and parses the certificate
+// chain; for brotli/zstd it returns the algorithm with a nil chain so the
+// probe still records support without adding external compression dependencies.
+func parseCompressedCertificate(body []byte) (alg uint16, chain [][]byte, err error) {
+	r := &reader{b: body}
+	alg = r.u16()
+	uncompLen := r.u24()
+	comp := r.vec24()
+	if r.bad || !r.empty() || uncompLen == 0 || uncompLen > maxHandshakeMsg {
+		return 0, nil, errors.New("malformed CompressedCertificate message")
+	}
+	if alg != CertCompZlib {
+		return alg, nil, nil
+	}
+	zr, err := zlib.NewReader(bytes.NewReader(comp))
+	if err != nil {
+		return alg, nil, fmt.Errorf("zlib CompressedCertificate: %w", err)
+	}
+	defer zr.Close()
+	plain, err := io.ReadAll(io.LimitReader(zr, int64(uncompLen)+1))
+	if err != nil {
+		return alg, nil, fmt.Errorf("zlib CompressedCertificate: %w", err)
+	}
+	if len(plain) != uncompLen {
+		return alg, nil, errors.New("CompressedCertificate uncompressed length mismatch")
+	}
+	chain, err = parseCertificate(plain)
+	return alg, chain, err
 }
 
 func parseEncryptedExtensions(body []byte, out *Outcome) error {

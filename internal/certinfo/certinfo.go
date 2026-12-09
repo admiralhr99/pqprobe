@@ -164,6 +164,8 @@ func Parse(der []byte) Cert {
 	case *ecdsa.PublicKey:
 		c.KeyAlg = "ECDSA-" + k.Curve.Params().Name
 		switch k.Curve {
+		case elliptic.P224():
+			tier, c.WeakReason = TierWeak, "ECDSA P-224 key (under 256 bits)"
 		case elliptic.P256():
 			tier = TierClassicalEC
 		case elliptic.P384(), elliptic.P521():
@@ -303,6 +305,19 @@ type Chain struct {
 	TrustChecked bool
 	Trusted      bool
 	TrustErr     string
+	// CustomRoots is set when the caller supplied Roots (the system roots plus
+	// an extra CA bundle) instead of relying on the system roots alone.
+	// SystemTrusted reports whether the chain verifies against the system roots
+	// alone, which is what "publicly trusted" means; without CustomRoots it
+	// equals Trusted.
+	CustomRoots   bool
+	SystemTrusted bool
+	// HostnameChecked is set when Options.DNSName was given and the leaf could
+	// be parsed. HostnameErr is empty when the leaf covers Hostname. The name
+	// check is kept apart from Trusted: a chain can be trusted for another name.
+	Hostname        string
+	HostnameChecked bool
+	HostnameErr     string
 	// MissingIssuer is set when the leaf's issuer certificate was not served
 	// and the leaf is not self-signed: the chain is incomplete as sent, which
 	// is a common reason for a failed verification.
@@ -330,6 +345,9 @@ type Options struct {
 	// used; when those cannot be loaded the chain is left unchecked.
 	Verify bool
 	Roots  *x509.CertPool
+	// DNSName, when set, is checked against the leaf's subject alternative
+	// names. The result goes to Chain.HostnameErr and does not affect Trusted.
+	DNSName string
 }
 
 // Analyze classifies a chain of DER certificates, leaf first.
@@ -384,8 +402,32 @@ func Analyze(chain [][]byte, o Options) *Chain {
 	}
 	if o.Verify && len(chain) > 0 {
 		c.TrustChecked, c.Trusted, c.TrustErr = verify(chain, o)
+		c.SystemTrusted = c.Trusted
+		if o.Roots != nil {
+			c.CustomRoots = true
+			if c.Trusted {
+				sys := o
+				sys.Roots = nil
+				_, c.SystemTrusted, _ = verify(chain, sys)
+			}
+		}
+	}
+	if o.DNSName != "" && len(chain) > 0 {
+		if leaf, err := x509.ParseCertificate(chain[0]); err == nil {
+			c.Hostname, c.HostnameChecked = o.DNSName, true
+			if err := leaf.VerifyHostname(o.DNSName); err != nil {
+				c.HostnameErr = clip(err.Error())
+			}
+		}
 	}
 	return c
+}
+
+func clip(s string) string {
+	if len(s) > 160 {
+		return s[:160] + "..."
+	}
+	return s
 }
 
 func verify(chain [][]byte, o Options) (checked, trusted bool, errText string) {
@@ -416,11 +458,7 @@ func verify(chain [][]byte, o Options) (checked, trusted bool, errText string) {
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	})
 	if err != nil {
-		msg := err.Error()
-		if len(msg) > 160 {
-			msg = msg[:160] + "..."
-		}
-		return true, false, msg
+		return true, false, clip(err.Error())
 	}
 	return true, true, ""
 }

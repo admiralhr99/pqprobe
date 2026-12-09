@@ -25,7 +25,7 @@ func TestSplitHostPort(t *testing.T) {
 			t.Errorf("%q: got %q %d err %v, want %v", in, h, p, err, want)
 		}
 	}
-	for _, in := range []string{"", "  ", "host:0", "host:99999", "host:x"} {
+	for _, in := range []string{"", "  ", ":443", "host:0", "host:99999", "host:x"} {
 		if _, _, err := SplitHostPort(in, 443); err == nil {
 			t.Errorf("%q should fail", in)
 		}

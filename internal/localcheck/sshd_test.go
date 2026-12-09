@@ -95,6 +95,12 @@ func TestSSHDHostKeysAndMatch(t *testing.T) {
 	if r := SSHD(context.Background(), run, SSHDOptions{}); r.Find("SSHD-HOSTKEYS").Status != check.Unknown || r.Auth != check.AuthUnknown {
 		t.Fatalf("%+v %s", r.Find("SSHD-HOSTKEYS"), r.Auth)
 	}
+	// One readable PQ key plus one unreadable .pub: pq-available, never pq.
+	partialPQ := pubFiles(map[string]string{"/etc/ssh/ssh_host_ed25519_key": "ssh-mldsa44-ed25519"})
+	run = &sshdRun{out: sshdOut("mlkem768x25519-sha256", ",ssh-mldsa44-ed25519", "")}
+	if r := SSHD(context.Background(), run, SSHDOptions{ReadFile: partialPQ}); r.Auth != check.AuthPQAvailable {
+		t.Fatalf("auth = %s, want %s", r.Auth, check.AuthPQAvailable)
+	}
 }
 
 func TestSSHDCapitalisedKeywords(t *testing.T) {
