@@ -34,7 +34,7 @@ func TestPostQuantumAndUnmodelledCertificates(t *testing.T) {
 		{"ml-dsa-65.der", "ML-DSA-65", "ML-DSA-65", TierPostQuantum},
 		{"ml-dsa-87.der", "ML-DSA-87", "ML-DSA-87", TierPostQuantum},
 		{"slh-dsa-sha2-128s.der", "SLH-DSA-SHA2-128s", "SLH-DSA-SHA2-128s", TierPostQuantum},
-		{"ed448.der", "Ed448", "OID 1.3.101.113", TierClassicalEC},
+		{"ed448.der", "Ed448", "Ed448", TierClassicalEC},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			c := Parse(readDER(t, tc.file))

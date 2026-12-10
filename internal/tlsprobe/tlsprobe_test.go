@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -302,5 +303,33 @@ func TestProbeMutualTLSServer(t *testing.T) {
 	plain := Options{Host: "127.0.0.1", Port: startServer(t, &tls.Config{}), Timeout: 3 * time.Second, Dialer: &net.Dialer{}}
 	if oc := handshake(context.Background(), plain, nil, tls.VersionTLS13, tls.VersionTLS13); oc.certReq || oc.err != nil {
 		t.Fatalf("no CertificateRequest from a plain server: %+v", oc)
+	}
+}
+
+func TestCertInfoCertsNamesUnknownX509Algorithms(t *testing.T) {
+	for _, tc := range []struct {
+		file    string
+		wantKey string
+		wantSig string
+		wantPQ  bool
+	}{
+		{"../certinfo/testdata/ml-dsa-65.der", "ML-DSA-65", "ML-DSA-65", true},
+		{"../certinfo/testdata/ed448.der", "Ed448", "Ed448", false},
+	} {
+		der, err := os.ReadFile(tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		certs := parseServed([][]byte{der})
+		if len(certs) != 1 {
+			t.Fatalf("%s: parseServed returned %d certs", tc.file, len(certs))
+		}
+		res := certInfoCerts(certs)
+		if !strings.Contains(res.Detail, LeafKeyPrefix+tc.wantKey+", signature "+tc.wantSig) {
+			t.Errorf("%s: TLS-CERT detail = %q, want %q", tc.file, res.Detail, LeafKeyPrefix+tc.wantKey+", signature "+tc.wantSig)
+		}
+		if tc.wantPQ && strings.Contains(res.Detail, "not deployed in browsers") {
+			t.Errorf("%s: PQ leaf should not carry the classical browser-deployment note: %q", tc.file, res.Detail)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -112,11 +113,30 @@ var slhdsaCBOM = map[string]cbomAlgo{
 	"slhdsa_shake_256f": {primitive: "signature", param: "256f", level: 5, oid: "2.16.840.1.101.3.4.3.31"},
 }
 
+// cbomKey normalizes an algorithm name so spelling differences across probes
+// (such as "mldsa65" from TLS-MLDSA and "ML-DSA-65" from TLS-CERT) collapse
+// into one CBOM component.
+func cbomKey(name string) string {
+	s := strings.ToLower(strings.TrimSpace(name))
+	switch s {
+	case "ml-dsa-44":
+		return "mldsa44"
+	case "ml-dsa-65":
+		return "mldsa65"
+	case "ml-dsa-87":
+		return "mldsa87"
+	}
+	if strings.HasPrefix(s, "slh-dsa-") {
+		return "slhdsa_" + strings.ReplaceAll(strings.TrimPrefix(s, "slh-dsa-"), "-", "_")
+	}
+	return s
+}
+
 // cbomClassify maps an algorithm name from a result to its CBOM facts. The
 // ML-KEM and ML-DSA cases come first: hybrid/composite names also contain the
 // classical curve's name.
 func cbomClassify(name string) (cbomAlgo, bool) {
-	s := strings.ToLower(strings.TrimSpace(name))
+	s := cbomKey(name)
 	pure := func(n string) bool { return s == n || s == strings.ReplaceAll(n, "mlkem", "ml-kem-") }
 	if a, ok := slhdsaCBOM[s]; ok {
 		return a, true
@@ -144,19 +164,19 @@ func cbomClassify(name string) (cbomAlgo, bool) {
 		return a, true
 	case strings.Contains(s, "mldsa87") || strings.Contains(s, "ml-dsa-87"):
 		a := cbomAlgo{primitive: "signature", param: "87", level: 5}
-		if s == "mldsa87" || s == "ml-dsa-87" {
+		if s == "mldsa87" {
 			a.oid = "2.16.840.1.101.3.4.3.19"
 		}
 		return a, true
 	case strings.Contains(s, "mldsa65") || strings.Contains(s, "ml-dsa-65"):
 		a := cbomAlgo{primitive: "signature", param: "65", level: 3}
-		if s == "mldsa65" || s == "ml-dsa-65" {
+		if s == "mldsa65" {
 			a.oid = "2.16.840.1.101.3.4.3.18"
 		}
 		return a, true
 	case strings.Contains(s, "mldsa44") || strings.Contains(s, "ml-dsa-44"):
 		a := cbomAlgo{primitive: "signature", param: "44", level: 2}
-		if s == "mldsa44" || s == "ml-dsa-44" {
+		if s == "mldsa44" {
 			a.oid = "2.16.840.1.101.3.4.3.17"
 		}
 		return a, true
@@ -170,45 +190,102 @@ func cbomClassify(name string) (cbomAlgo, bool) {
 		return cbomAlgo{primitive: "key-agree", level: 0, oid: "1.3.132.0.34"}, true
 	case s == "secp521r1" || s == "p-521" || s == "ecdh-sha2-nistp521":
 		return cbomAlgo{primitive: "key-agree", level: 0, oid: "1.3.132.0.35"}, true
+	case s == "ecdsa-p-224":
+		return cbomAlgo{primitive: "signature", param: "P-224", level: 0, oid: "1.3.132.0.33"}, true
+	case s == "ecdsa-p-256":
+		return cbomAlgo{primitive: "signature", param: "P-256", level: 0, oid: "1.2.840.10045.3.1.7"}, true
+	case s == "ecdsa-p-384":
+		return cbomAlgo{primitive: "signature", param: "P-384", level: 0, oid: "1.3.132.0.34"}, true
+	case s == "ecdsa-p-521":
+		return cbomAlgo{primitive: "signature", param: "P-521", level: 0, oid: "1.3.132.0.35"}, true
+	case s == "ecdsa-sha2-nistp256":
+		return cbomAlgo{primitive: "signature", param: "P-256", level: 0, oid: "1.2.840.10045.4.3.2"}, true
+	case s == "ecdsa-sha2-nistp384":
+		return cbomAlgo{primitive: "signature", param: "P-384", level: 0, oid: "1.2.840.10045.4.3.3"}, true
+	case s == "ecdsa-sha2-nistp521":
+		return cbomAlgo{primitive: "signature", param: "P-521", level: 0, oid: "1.2.840.10045.4.3.4"}, true
+	case s == "ed25519" || s == "ssh-ed25519":
+		return cbomAlgo{primitive: "signature", level: 0, oid: "1.3.101.112"}, true
+	case s == "ed448":
+		return cbomAlgo{primitive: "signature", level: 0, oid: "1.3.101.113"}, true
+	case s == "rsa-sha2-256":
+		return cbomAlgo{primitive: "signature", level: 0, oid: "1.2.840.113549.1.1.11"}, true
+	case s == "rsa-sha2-512":
+		return cbomAlgo{primitive: "signature", level: 0, oid: "1.2.840.113549.1.1.13"}, true
+	case s == "ssh-rsa":
+		return cbomAlgo{primitive: "signature", level: 0, oid: "1.2.840.113549.1.1.5"}, true
+	case strings.HasPrefix(s, "rsa-"):
+		if after := strings.TrimPrefix(s, "rsa-"); after != "" {
+			if bits, err := strconv.Atoi(after); err == nil && bits > 0 {
+				return cbomAlgo{primitive: "signature", param: after, level: 0, oid: "1.2.840.113549.1.1.1"}, true
+			}
+		}
 	}
 	return cbomAlgo{}, false
 }
 
-// cbomObserved returns the algorithm a result shows in use, if any: a passing
-// result, the group a default client negotiated whatever its rating, or a
-// post-quantum signature seen in a completed exchange (TLS-MLDSA, or an SSH
-// host key whose signature a confirming exchange verified).
-func cbomObserved(res check.Result) (string, bool) {
-	// What a default client got, and a host key whose signature a confirming
-	// exchange verified, are in use whatever their status (a warning about a
-	// classical pick, or a pre-10.6 experimental host-key name).
+// cbomObserved returns the algorithms a result shows in use: a passing
+// result, the group a default client negotiated whatever its rating, the leaf
+// certificate key served in a completed TLS handshake, or a signature seen in
+// a completed exchange (TLS-MLDSA, SSH-HOSTKEY-PQ, or the verified host-key
+// signature of SSH-KEX-CONFIRMED).
+func cbomObserved(res check.Result) []string {
+	// What a default client got, the leaf certificate served, and a host key
+	// whose signature a confirming exchange verified are in use whatever their
+	// status (a warning about a classical pick, an informational cert summary,
+	// or a pre-10.6 experimental host-key name).
 	inUse := (res.ID == "TLS-KEX-NEGOTIATED" && res.Status != check.Unknown) ||
+		(res.ID == "TLS-CERT" && res.Status == check.Info) ||
 		(res.ID == "SSH-HOSTKEY-PQ" && res.Evidence == check.EvidenceHandshake)
 	if res.Status != check.Pass && !inUse {
-		return "", false
+		return nil
 	}
+	var out []string
 	if res.Subject != "" {
 		if _, ok := cbomClassify(res.Subject); ok {
-			return res.Subject, true
+			out = append(out, res.Subject)
 		}
 	}
 	switch res.ID {
 	case "TLS-KEX-X25519MLKEM768", "TLS-QUIC-PQ":
-		return "X25519MLKEM768", true
+		if len(out) == 0 {
+			out = append(out, "X25519MLKEM768")
+		}
 	case "TLS-KEX-SECP256R1MLKEM768":
-		return "SecP256r1MLKEM768", true
+		if len(out) == 0 {
+			out = append(out, "SecP256r1MLKEM768")
+		}
 	case "TLS-KEX-SECP384R1MLKEM1024":
-		return "SecP384r1MLKEM1024", true
+		if len(out) == 0 {
+			out = append(out, "SecP384r1MLKEM1024")
+		}
 	case "TLS-PURE-MLKEM768":
-		return "MLKEM768", true
+		if len(out) == 0 {
+			out = append(out, "MLKEM768")
+		}
 	case "TLS-PURE-MLKEM1024":
-		return "MLKEM1024", true
+		if len(out) == 0 {
+			out = append(out, "MLKEM1024")
+		}
 	case "TLS-PURE-MLKEM512":
-		return "MLKEM512", true
+		if len(out) == 0 {
+			out = append(out, "MLKEM512")
+		}
 	case "TLS-KEX-NEGOTIATED":
-		if f := strings.Fields(res.Detail); len(f) > 0 {
-			if _, ok := cbomClassify(f[0]); ok {
-				return f[0], true
+		if len(out) == 0 {
+			if f := strings.Fields(res.Detail); len(f) > 0 {
+				if _, ok := cbomClassify(f[0]); ok {
+					out = append(out, f[0])
+				}
+			}
+		}
+	case "TLS-CERT":
+		if after, ok := strings.CutPrefix(res.Detail, tlsprobe.LeafKeyPrefix); ok {
+			if f := strings.Fields(after); len(f) > 0 {
+				alg := strings.TrimRight(f[0], ",;")
+				if _, ok := cbomClassify(alg); ok {
+					out = append(out, alg)
+				}
 			}
 		}
 	case "TLS-MLDSA":
@@ -216,7 +293,20 @@ func cbomObserved(res check.Result) (string, bool) {
 		if after, ok := strings.CutPrefix(res.Detail, tlsprobe.MLDSAAuthPrefix); ok {
 			if f := strings.Fields(after); len(f) > 0 {
 				if _, ok := cbomClassify(f[0]); ok {
-					return f[0], true
+					out = append(out, f[0])
+				}
+			}
+		}
+	case "SSH-KEX-CONFIRMED":
+		// A confirming exchange that verified the server's host-key signature
+		// proves both the key-exchange method (Subject) and that host-key
+		// signature algorithm are in use.
+		if res.Status == check.Pass && res.Evidence == check.EvidenceHandshake {
+			if after, ok := strings.CutPrefix(res.Detail, sshprobe.ConfirmedSigPrefix); ok {
+				if f := strings.Fields(after); len(f) > 0 {
+					if _, ok := cbomClassify(f[0]); ok {
+						out = append(out, f[0])
+					}
 				}
 			}
 		}
@@ -227,13 +317,13 @@ func cbomObserved(res check.Result) (string, bool) {
 			if _, after, ok := strings.Cut(res.Detail, sshprobe.ObservedHostKeyMarker); ok {
 				if f := strings.Fields(after); len(f) > 0 {
 					if _, ok := cbomClassify(f[0]); ok {
-						return f[0], true
+						out = append(out, f[0])
 					}
 				}
 			}
 		}
 	}
-	return "", false
+	return out
 }
 
 // cbomProtocol maps a report's service to the CycloneDX protocol type, which
@@ -307,20 +397,20 @@ func writeCBOM(w io.Writer, version string, reps []*check.Report) error {
 		var order []string
 		algs := map[string]*cbomSeen{}
 		for _, res := range r.Results {
-			name, ok := cbomObserved(res)
-			if !ok {
-				continue
+			for _, name := range cbomObserved(res) {
+				key := cbomKey(name)
+				a := algs[key]
+				if a == nil {
+					a = &cbomSeen{name: name, evidence: res.Evidence}
+					algs[key] = a
+					order = append(order, key)
+				} else if stronger(res.Evidence, a.evidence) {
+					a.evidence = res.Evidence
+				}
+				if !slices.Contains(a.checks, res.ID) {
+					a.checks = append(a.checks, res.ID)
+				}
 			}
-			key := strings.ToLower(name)
-			a := algs[key]
-			if a == nil {
-				a = &cbomSeen{name: name, evidence: res.Evidence}
-				algs[key] = a
-				order = append(order, key)
-			} else if stronger(res.Evidence, a.evidence) {
-				a.evidence = res.Evidence
-			}
-			a.checks = append(a.checks, res.ID)
 		}
 
 		pp := &cbomProtoProps{Type: ptype, Version: pversion}

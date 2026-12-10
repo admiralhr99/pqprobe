@@ -355,6 +355,10 @@ func kexSpecRef(method string) string {
 	return "the SSH key-exchange specification"
 }
 
+// ConfirmedSigPrefix starts an SSH-KEX-CONFIRMED detail when the server's
+// host-key signature over the exchange hash verified. The CBOM writer reads it.
+const ConfirmedSigPrefix = "exchange completed: the "
+
 // confirmResult turns one exchange into a result. control names the exchange
 // that completed with the same server, or is empty.
 func confirmResult(ex *exchange, control string) check.Result {
@@ -364,7 +368,7 @@ func confirmResult(ex *exchange, control string) check.Result {
 	switch ex.outcome {
 	case OutcomeVerified:
 		r.Status, r.Evidence = check.Pass, check.EvidenceHandshake
-		r.Detail = fmt.Sprintf("exchange completed: the %s signature over the exchange hash verified (%d-byte server value)", ex.hostKey.Alg, ex.replyLen)
+		r.Detail = fmt.Sprintf(ConfirmedSigPrefix+"%s signature over the exchange hash verified (%d-byte server value)", ex.hostKey.Alg, ex.replyLen)
 	case OutcomeReply:
 		r.Status, r.Evidence = check.Pass, check.EvidenceKeyShare
 		r.Detail = fmt.Sprintf("the server answered with a well-formed %d-byte value, but %s, so the shared secret is not confirmed", ex.replyLen, ex.detail)
