@@ -149,6 +149,7 @@ func ProbeQUIC(ctx context.Context, addr, sni string, groups, shares []uint16) (
 	buf := make([]byte, maxReadBuf)
 	retried := false
 	retransmitted := false
+	gotInitial := false
 
 	retransmitWait := time.Until(deadline) / 2
 	if retransmitWait > 750*time.Millisecond {
@@ -167,7 +168,7 @@ func ProbeQUIC(ctx context.Context, addr, sni string, groups, shares []uint16) (
 			return out, err
 		}
 		readUntil := deadline
-		if !retransmitted && !out.Answered {
+		if !retransmitted && !gotInitial {
 			if t := now.Add(retransmitWait); t.Before(readUntil) {
 				readUntil = t
 			}
@@ -176,7 +177,7 @@ func ProbeQUIC(ctx context.Context, addr, sni string, groups, shares []uint16) (
 		n, err := conn.Read(buf)
 		if err != nil {
 			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() && !retransmitted && !out.Answered && time.Now().Before(deadline) {
+			if errors.As(err, &ne) && ne.Timeout() && !retransmitted && !gotInitial && time.Now().Before(deadline) {
 				retransmitted = true
 				pn, err = sendClientHello(conn, cKeys, dcid, scid, token, ch, pn)
 				if err != nil {
@@ -205,6 +206,7 @@ func ProbeQUIC(ctx context.Context, addr, sni string, groups, shares []uint16) (
 			out.Answered = true
 			out.Retried = true
 			retried = true
+			retransmitted = false // allow one retransmission of the post-Retry Initial
 			dcid = newDCID
 			token = retryTok
 			cKeys, err = deriveInitialKeys(dcid, false)
@@ -232,6 +234,7 @@ func ProbeQUIC(ctx context.Context, addr, sni string, groups, shares []uint16) (
 			}
 			rem = rem[consumed:]
 			out.Answered = true
+			gotInitial = true
 			pf, err := parseFrames(payload)
 			if err != nil {
 				return out, err

@@ -6,15 +6,18 @@
 package tlsprobe
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -176,9 +179,10 @@ func errText(err error) string {
 	return err.Error()
 }
 
-// negotiated classifies the group a default client ends up with. anyPass says
-// whether at least one hybrid group was accepted in isolation.
-func negotiated(neg outcome, anyPass bool) (check.Result, bool) {
+// negotiated classifies the group a default client ends up with. accepted
+// names the hybrid groups the server accepted in isolation. The default client
+// offers X25519MLKEM768 and X25519, as browsers and Go do.
+func negotiated(neg outcome, accepted []string) (check.Result, bool) {
 	res := check.Result{ID: "TLS-KEX-NEGOTIATED", Title: "Group negotiated with a default client (hybrid preferred)", Raw: errText(neg.err)}
 	if neg.state == nil {
 		res.Status, res.Detail = check.Unknown, "handshake failed"
@@ -189,8 +193,14 @@ func negotiated(neg outcome, anyPass bool) (check.Result, bool) {
 	switch {
 	case hybrid:
 		res.Status, res.Detail = check.Pass, name
-	case anyPass:
+	case slices.Contains(accepted, "X25519MLKEM768"):
 		res.Status, res.Detail = check.Warn, name+" (server prefers classical although it supports a hybrid group)"
+	case len(accepted) > 0:
+		// Windows (Schannel) servers can enable the NIST-curve hybrids without
+		// X25519MLKEM768: clients that offer those get a hybrid, this one does not.
+		res.Status, res.Detail = check.Warn, name+" (the server accepts "+strings.Join(accepted, ", ")+
+			" but not X25519MLKEM768, the hybrid this client offers like browsers and Go do; a client that offers "+
+			accepted[0]+" gets a hybrid key exchange)"
 	default:
 		res.Status, res.Detail = check.Info, name
 	}
@@ -317,37 +327,93 @@ func tls12Results(t12, rsa outcome, tls13ok bool, oldMax uint16) []check.Result 
 }
 
 // ChromeP256Date is when Chrome intends to stop trusting ECDSA P-256 CA keys
-// (Google Chrome security blog, 2026-12-03).
+// (Google Chrome security blog, 2026-12-03, an announced intent) and when
+// Apple blocks every CA certificate in its root program that has a P-256 key
+// (Apple Root Program Policy v2.1, section 1.7.1, published 2026-12-10).
 const ChromeP256Date = "2027-03-15"
 
-// chainP256 flags CA certificates in the served chain whose key is ECDSA P-256.
-// Google's announcement names "CA keys" without saying whether roots,
-// intermediates or both are meant, and roots are normally not served, so this
-// can only ever see intermediates. It is advisory and never changes the posture.
+// Apple Root Program Policy v2.1 section 1.7.1: from 2026-12-10 a CA must not
+// sign a subordinate CA certificate that has a P-256 key, and from 2027-01-15
+// a P-256 key must not sign a subscriber certificate or precertificate.
+const (
+	AppleP256SubCADate      = "2026-12-10"
+	AppleP256SubscriberDate = "2027-01-15"
+)
+
+var (
+	appleP256SubCACutoff      = time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	appleP256SubscriberCutoff = time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
+)
+
+func isP256(c *x509.Certificate) bool {
+	k, ok := c.PublicKey.(*ecdsa.PublicKey)
+	return ok && k.Curve == elliptic.P256()
+}
+
+func certName(c *x509.Certificate) string {
+	if c.Subject.CommonName != "" {
+		return c.Subject.CommonName
+	}
+	return c.Subject.String()
+}
+
+// issuerOf finds the served certificate that issued c, by name and key ID.
+func issuerOf(c *x509.Certificate, chain []*x509.Certificate) *x509.Certificate {
+	for _, p := range chain {
+		if p == c || !bytes.Equal(p.RawSubject, c.RawIssuer) {
+			continue
+		}
+		if len(c.AuthorityKeyId) > 0 && len(p.SubjectKeyId) > 0 && !bytes.Equal(c.AuthorityKeyId, p.SubjectKeyId) {
+			continue
+		}
+		return p
+	}
+	return nil
+}
+
+// chainP256 flags CA certificates in the served chain whose key is ECDSA P-256,
+// and the two Apple v2.1 rules a served chain can show broken: a P-256 CA
+// certificate signed on or after AppleP256SubCADate, and a leaf signed by a
+// P-256 key on or after AppleP256SubscriberDate. Certificate dates are the
+// NotBefore the CA wrote, which stands in for the signing date. Roots are
+// normally not served, so they are rarely seen here. It is advisory and never
+// changes the posture.
 func chainP256(st *tls.ConnectionState) check.Result {
-	res := check.Result{ID: "TLS-CHAIN-P256-CA", Title: "ECDSA P-256 CA keys in the served chain (Chrome distrust from " + ChromeP256Date + ")"}
-	var hits []string
+	res := check.Result{ID: "TLS-CHAIN-P256-CA", Title: "ECDSA P-256 CA keys in the served chain (Apple and Chrome distrust from " + ChromeP256Date + ")"}
+	chain := st.PeerCertificates
+	var hits, violations []string
 	cas := 0
-	for i, c := range st.PeerCertificates {
+	for i, c := range chain {
 		if i == 0 || !c.IsCA {
 			continue
 		}
 		cas++
-		if k, ok := c.PublicKey.(*ecdsa.PublicKey); ok && k.Curve == elliptic.P256() {
-			name := c.Subject.CommonName
-			if name == "" {
-				name = c.Subject.String()
-			}
-			hits = append(hits, name)
+		if !isP256(c) {
+			continue
+		}
+		hits = append(hits, certName(c))
+		selfSigned := bytes.Equal(c.RawSubject, c.RawIssuer)
+		if !selfSigned && !c.NotBefore.Before(appleP256SubCACutoff) {
+			violations = append(violations, fmt.Sprintf("the P-256 subordinate CA %s was signed on %s, after Apple's %s ban on signing P-256 subordinate CAs",
+				certName(c), c.NotBefore.UTC().Format("2006-01-02"), AppleP256SubCADate))
+		}
+	}
+	if len(chain) > 1 {
+		if iss := issuerOf(chain[0], chain); iss != nil && isP256(iss) && !chain[0].NotBefore.Before(appleP256SubscriberCutoff) {
+			violations = append(violations, fmt.Sprintf("the leaf was signed on %s by the P-256 key of %s, after Apple's %s ban on P-256 keys signing subscriber certificates",
+				chain[0].NotBefore.UTC().Format("2006-01-02"), certName(iss), AppleP256SubscriberDate))
 		}
 	}
 	switch {
 	case len(hits) > 0:
 		res.Status = check.Warn
 		res.Detail = "CA certificate(s) with an ECDSA P-256 key: " + strings.Join(hits, "; ") +
-			". Chrome intends to stop trusting P-256 CA keys on " + ChromeP256Date +
-			" (the announcement does not say whether roots, intermediates or both)"
-		res.Fix = "Ask the CA for a chain that does not use ECDSA P-256 CA keys (ideally CNSA 1.0 compliant) and re-issue before " + ChromeP256Date + "."
+			". Apple blocks P-256 CA certificates on " + ChromeP256Date + " (Root Program Policy v2.1), and Chrome intends to stop trusting P-256 CA keys the same day"
+		if len(violations) > 0 {
+			res.Detail += "; Apple policy violation: " + strings.Join(violations, "; ")
+		}
+		res.Fix = "Get a certificate from a chain without ECDSA P-256 CA keys (P-384 or RSA 3072+) before " + ChromeP256Date +
+			"; from " + AppleP256SubscriberDate + " a P-256 CA may no longer sign subscriber certificates under Apple's policy."
 	case cas == 0:
 		res.Status = check.Info
 		res.Detail = "no CA certificates were served (leaf only, or self-signed); the issuing chain cannot be inspected"

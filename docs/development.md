@@ -19,8 +19,8 @@ CI (`.github/workflows/ci.yml`, on every push and pull request and nightly) runs
 
 - gofmt, `go mod tidy -diff`, vet and the tests (with the race detector, except on Windows) on Ubuntu, macOS and Windows with Go 1.27.x;
 - **interop**: the oracle tests (`TestOpenSSL*`, `TestOracle*`) on macOS against the current Homebrew `openssl@4` and `openssh` (`PQPROBE_OPENSSL`, `PQPROBE_SSHD`, `PQPROBE_SSHKEYGEN`). A top-level oracle test that skips fails the job, so a feature the installed versions lack is noticed; skipped subtests (such as `mlkem1024nistp384-sha384`) are listed;
-- **starttls-interop**: the Ubuntu packages of Postfix and PostgreSQL with TLS on loopback, probed end to end by `TestStartTLSOracle*` (`PQPROBE_STARTTLS_SMTP`, `PQPROBE_STARTTLS_POSTGRES`, each a `host:port`); a top-level skip fails the job;
-- staticcheck, govulncheck and a cross-build of every release target.
+- **starttls-interop**: the Ubuntu packages of Postfix, PostgreSQL and xrdp with TLS on loopback, probed end to end by `TestStartTLSOracle*` (`PQPROBE_STARTTLS_SMTP`, `PQPROBE_STARTTLS_POSTGRES`, `PQPROBE_STARTTLS_RDP`, each a `host:port`); a top-level skip fails the job;
+- staticcheck, govulncheck, a cross-build of every release target, and a schema check of `--format cbom`: `TestCBOMSample` writes sample CBOMs (with `PQPROBE_CBOM_OUT` set to a directory), which are validated with `check-jsonschema` against the CycloneDX 1.6 schemas fetched from a pinned commit and checked against their SHA-256.
 
 The nightly run picks up new Go vulnerabilities and new OpenSSL and OpenSSH releases.
 

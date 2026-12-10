@@ -75,18 +75,52 @@ func TestNegotiatedWarnsWhenServerPrefersClassical(t *testing.T) {
 	classic := outcome{state: &tls.ConnectionState{CurveID: tls.X25519}}
 	hybrid := outcome{state: &tls.ConnectionState{CurveID: tls.X25519MLKEM768}}
 
-	res, h := negotiated(classic, true)
-	if res.Status != check.Warn || h {
+	x := []string{"X25519MLKEM768"}
+	res, h := negotiated(classic, x)
+	if res.Status != check.Warn || h || !strings.Contains(res.Detail, "prefers classical") {
 		t.Fatalf("classical pick with hybrid support: %+v hybrid=%v", res, h)
 	}
-	if res, _ := negotiated(classic, false); res.Status != check.Info {
+	if res, _ := negotiated(classic, nil); res.Status != check.Info {
 		t.Fatalf("classical pick without hybrid support = %s, want info", res.Status)
 	}
-	if res, h := negotiated(hybrid, true); res.Status != check.Pass || !h {
+	if res, h := negotiated(hybrid, x); res.Status != check.Pass || !h {
 		t.Fatalf("hybrid pick: %+v", res)
 	}
-	if res, _ := negotiated(outcome{err: fmt.Errorf("boom")}, true); res.Status != check.Unknown || res.Raw != "boom" {
+	if res, _ := negotiated(outcome{err: fmt.Errorf("boom")}, x); res.Status != check.Unknown || res.Raw != "boom" {
 		t.Fatalf("failed handshake: %+v", res)
+	}
+}
+
+// The group list Microsoft's 2026-10-05 RDP post shows on Windows Server 2025:
+// the NIST-curve hybrids and classical groups, no X25519MLKEM768.
+func TestProbeNISTHybridsOnlyServer(t *testing.T) {
+	r := probe(t, startServer(t, &tls.Config{CurvePreferences: []tls.CurveID{
+		tls.SecP384r1MLKEM1024, tls.SecP256r1MLKEM768, tls.X25519, tls.CurveP384, tls.CurveP256,
+	}}))
+	if r.Posture != check.PosturePartial {
+		t.Fatalf("posture = %s, want partial: a default client gets X25519", r.Posture)
+	}
+	x := r.Find("TLS-KEX-X25519MLKEM768")
+	if x == nil || x.Status != check.Fail || !strings.Contains(x.Fix, "Enable X25519MLKEM768 next to SecP256r1MLKEM768, SecP384r1MLKEM1024") {
+		t.Fatalf("TLS-KEX-X25519MLKEM768 = %+v", x)
+	}
+	if s := status(t, r, "TLS-KEX-SECP384R1MLKEM1024"); s != check.Pass {
+		t.Fatalf("SecP384r1MLKEM1024 = %s", s)
+	}
+	neg := r.Find("TLS-KEX-NEGOTIATED")
+	if neg == nil || neg.Status != check.Warn || !strings.Contains(neg.Detail, "but not X25519MLKEM768") {
+		t.Fatalf("TLS-KEX-NEGOTIATED = %+v", neg)
+	}
+}
+
+// A Schannel server with SecP384r1MLKEM1024 and SecP256r1MLKEM768 enabled but
+// not X25519MLKEM768 does not prefer classical: it lacks the client's hybrid.
+func TestNegotiatedNISTHybridsOnly(t *testing.T) {
+	classic := outcome{state: &tls.ConnectionState{CurveID: tls.X25519}}
+	res, _ := negotiated(classic, []string{"SecP256r1MLKEM768", "SecP384r1MLKEM1024"})
+	if res.Status != check.Warn || strings.Contains(res.Detail, "prefers classical") ||
+		!strings.Contains(res.Detail, "but not X25519MLKEM768") || !strings.Contains(res.Detail, "SecP384r1MLKEM1024") {
+		t.Fatalf("%+v", res)
 	}
 }
 

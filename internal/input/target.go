@@ -112,11 +112,11 @@ func validHost(h string) error {
 // ParseTarget parses "host", "host:port", "host:port:service", "host:service",
 // "[v6]:port[:service]" and "scheme://host[:port][/path]".
 //
-// Services are tls (https), ssh, smtp, imap, pop3, ftp and postgres (postgresql);
-// the STARTTLS protocols upgrade in-band, tls means TLS from the first byte, and
-// imaps, pop3s, smtps, ftps and ldaps are names for tls on their usual ports.
-// Without a service the port decides: 22 is ssh, 25 and 587 smtp, 143 imap, 110
-// pop3, 21 ftp, 5432 postgres, and everything else tls. Without a port the
+// Services are tls (https), ssh, smtp, imap, pop3, ftp, postgres (postgresql)
+// and rdp; the STARTTLS protocols upgrade in-band, tls means TLS from the first
+// byte, and imaps, pop3s, smtps, ftps and ldaps are names for tls on their usual
+// ports. Without a service the port decides: 22 is ssh, 25 and 587 smtp, 143
+// imap, 110 pop3, 21 ftp, 5432 postgres, 3389 rdp, and everything else tls. Without a port the
 // service's default port is used, or 443.
 func ParseTarget(s string) (Target, error) {
 	s = strings.TrimSpace(s)
@@ -193,6 +193,7 @@ var urlServices = map[string]struct {
 	"ftp":        {string(starttls.FTP), 21},
 	"postgres":   {string(starttls.Postgres), 5432},
 	"postgresql": {string(starttls.Postgres), 5432},
+	"rdp":        {string(starttls.RDP), 3389},
 	"smtps":      {ServiceTLS, 465},
 	"imaps":      {ServiceTLS, 993},
 	"pop3s":      {ServiceTLS, 995},

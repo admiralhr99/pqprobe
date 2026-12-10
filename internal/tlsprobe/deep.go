@@ -461,7 +461,7 @@ func quicResult(qo quicOutcome) check.Result {
 		res.Status, res.Evidence = check.Info, check.EvidenceAlert
 		res.Detail = fmt.Sprintf("QUIC v1 server closed the handshake with TLS alert %d%s", hy.Alert, retryNote)
 		res.Raw = hy.CloseReason
-	case quicDecisive(qo.classic) && qo.classic.Group != 0:
+	case quicDecisive(qo.classic) && !qo.classic.VersionNeg:
 		res.Status, res.Evidence = check.Warn, check.EvidenceComparison
 		lost := "got no answer"
 		if hy != nil && hy.HasClose {

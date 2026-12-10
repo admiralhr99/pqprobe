@@ -1,5 +1,5 @@
-// Package starttls upgrades a plaintext connection to TLS the way mail, FTP and
-// PostgreSQL clients do, so the TLS probes can run on those ports.
+// Package starttls upgrades a plaintext connection to TLS the way mail, FTP,
+// PostgreSQL and RDP clients do, so the TLS probes can run on those ports.
 //
 // The dialogue stops where the next bytes on the wire are a TLS ClientHello: the
 // greeting is read, the server's capabilities are checked, the upgrade command
@@ -38,10 +38,11 @@ const (
 	POP3     Protocol = "pop3"     // RFC 2595, CAPA then STLS
 	FTP      Protocol = "ftp"      // RFC 4217, AUTH TLS
 	Postgres Protocol = "postgres" // the SSLRequest message of the frontend/backend protocol
+	RDP      Protocol = "rdp"      // MS-RDPBCGR, X.224 Connection Request/Confirm
 )
 
 // Protocols lists the supported protocols.
-func Protocols() []Protocol { return []Protocol{SMTP, IMAP, POP3, FTP, Postgres} }
+func Protocols() []Protocol { return []Protocol{SMTP, IMAP, POP3, FTP, Postgres, RDP} }
 
 func names() string {
 	var s []string
@@ -79,12 +80,15 @@ func (p Protocol) DefaultPort() int {
 		return 21
 	case Postgres:
 		return 5432
+	case RDP:
+		return 3389
 	}
 	return 0
 }
 
 // ForPort returns the protocol that conventionally listens on port with an
-// in-band upgrade: 25 and 587 SMTP, 143 IMAP, 110 POP3, 21 FTP, 5432 PostgreSQL.
+// in-band upgrade: 25 and 587 SMTP, 143 IMAP, 110 POP3, 21 FTP, 5432 PostgreSQL,
+// 3389 RDP.
 func ForPort(port int) (Protocol, bool) {
 	switch port {
 	case 25, 587:
@@ -97,6 +101,8 @@ func ForPort(port int) (Protocol, bool) {
 		return FTP, true
 	case 5432:
 		return Postgres, true
+	case 3389:
+		return RDP, true
 	}
 	return "", false
 }
@@ -232,6 +238,7 @@ var upgraders = map[Protocol]func(*peer, string) error{
 	POP3:     pop3Upgrade,
 	FTP:      ftpUpgrade,
 	Postgres: pgUpgrade,
+	RDP:      rdpUpgrade,
 }
 
 // peer is the connection plus a bounded line reader.
@@ -556,5 +563,78 @@ func pgUpgrade(pr *peer, _ string) error {
 		return notOffered(pr.p, "the server answered the SSLRequest with an error message: it does not support SSL")
 	default:
 		return fail(pr.p, "unexpected answer to the SSLRequest: byte 0x%02x", b)
+	}
+}
+
+// rdpUpgrade performs the MS-RDPBCGR X.224 Connection Request/Confirm handshake
+// requesting TLS (PROTOCOL_SSL | PROTOCOL_HYBRID). On success, TLS starts at
+// the next byte on the wire.
+func rdpUpgrade(pr *peer, _ string) error {
+	// TPKT v3 (4 bytes) + X.224 Connection Request (7 bytes) + RDP_NEG_REQ (8 bytes).
+	// requestedProtocols = PROTOCOL_SSL (0x01) | PROTOCOL_HYBRID (0x02).
+	req := [19]byte{
+		0x03, 0x00, 0x00, 0x13,
+		0x0e, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x01, 0x00, 0x08, 0x00,
+		0x03, 0x00, 0x00, 0x00,
+	}
+	if _, err := pr.c.Write(req[:]); err != nil {
+		return &Error{Proto: pr.p, Msg: "sending X.224 Connection Request", Err: err}
+	}
+	var hdr [4]byte
+	if _, err := io.ReadFull(pr.br, hdr[:]); err != nil {
+		return &Error{Proto: pr.p, Msg: "reading the TPKT header", Err: err}
+	}
+	if hdr[0] != 0x03 || hdr[1] != 0x00 {
+		return fail(pr.p, "not a TPKT v3 header: 0x%02x 0x%02x", hdr[0], hdr[1])
+	}
+	length := int(binary.BigEndian.Uint16(hdr[2:4]))
+	if length < 11 || length > maxLine {
+		return fail(pr.p, "invalid TPKT length %d", length)
+	}
+	body := make([]byte, length-4)
+	if _, err := io.ReadFull(pr.br, body); err != nil {
+		return &Error{Proto: pr.p, Msg: "reading the X.224 Connection Confirm", Err: err}
+	}
+	if body[1] != 0xd0 {
+		return fail(pr.p, "expected X.224 Connection Confirm (0xd0), got 0x%02x", body[1])
+	}
+	if length == 11 {
+		return notOffered(pr.p, "the server replied without RDP_NEG_RSP (Standard RDP Security only)")
+	}
+	if length < 19 {
+		return fail(pr.p, "truncated RDP negotiation response (%d bytes)", length)
+	}
+	negType := body[7]
+	negLen := binary.LittleEndian.Uint16(body[9:11])
+	if negLen != 8 {
+		return fail(pr.p, "unexpected RDP negotiation structure length %d", negLen)
+	}
+	val := binary.LittleEndian.Uint32(body[11:15])
+	switch negType {
+	case 0x02: // TYPE_RDP_NEG_RSP
+		switch val {
+		case 0x01, 0x02, 0x08: // PROTOCOL_SSL, PROTOCOL_HYBRID, PROTOCOL_HYBRID_EX
+			return pr.done()
+		case 0x00: // PROTOCOL_RDP
+			return notOffered(pr.p, "the server selected Standard RDP Security (PROTOCOL_RDP), not TLS")
+		default:
+			return fail(pr.p, "unexpected RDP selectedProtocol 0x%08x", val)
+		}
+	case 0x03: // TYPE_RDP_NEG_FAILURE
+		switch val {
+		case 0x02: // SSL_NOT_ALLOWED_BY_SERVER: the server runs Standard RDP Security only
+			return notOffered(pr.p, "the server refused TLS (SSL_NOT_ALLOWED_BY_SERVER): Standard RDP Security only")
+		case 0x03: // SSL_CERT_NOT_ON_SERVER
+			return notOffered(pr.p, "the server has no certificate for TLS (SSL_CERT_NOT_ON_SERVER)")
+		default:
+			// SSL_REQUIRED_BY_SERVER (1) and HYBRID_REQUIRED_BY_SERVER (5)
+			// cannot answer a request that offers both; INCONSISTENT_FLAGS (4)
+			// and SSL_WITH_USER_AUTH_REQUIRED_BY_SERVER (6) are about the
+			// request, not about TLS being absent. None of them is a refusal.
+			return fail(pr.p, "RDP negotiation failed with code 0x%08x", val)
+		}
+	default:
+		return fail(pr.p, "unexpected RDP negotiation type 0x%02x", negType)
 	}
 }

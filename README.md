@@ -11,11 +11,11 @@ Every report keeps two things apart: the **posture** rates key exchange (what pr
 $ pqprobe tls cloudflare.com --score
 == tls  cloudflare.com:443  [posture: pq]
    mode=hybrid-preferred  fallback=classical-accepted  auth=classical
-  score: 68/100 (B)
+  score: 50/100 (C)
     Key exchange              45/45  X25519MLKEM768 negotiated (post-quantum)
     Protocol                   5/15  TLS 1.3, TLS 1.0/1.1 still accepted
-    Certificate chain          6/28  weakest non-root link ECDSA-P-256 (non-cnsa-ecc)
-    Leaf lifetime             12/12  91 days
+    Certificate chain          0/28  weakest non-root link ECDSA-P-256 (non-cnsa-ecc); ECDSA P-256 CA WE1 (Apple and ...
+    Leaf lifetime              0/12  91 days; not awarded for an invalid, weak or P-256 CA chain
   PASS  TLS-13                     TLS 1.3 - classical control handshake (cipher TLS_AES_128_GCM_SHA256)
   PASS  TLS-KEX-X25519MLKEM768     X25519MLKEM768 hybrid group - accepted
   INFO  TLS-KEX-SECP384R1MLKEM1024 SecP384r1MLKEM1024 hybrid group - not supported (optional; ...
@@ -62,7 +62,7 @@ pqprobe explain TLS-MODE                        # what a result means and how to
 
 | Command | Checks | Needs |
 |---|---|---|
-| `pqprobe tls <host[:port]>...` | TLS 1.3 hybrid groups (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) and pure ML-KEM groups (`MLKEM768`; thorough adds `MLKEM1024` and `MLKEM512`), the obsolete `X25519Kyber768Draft00` (thorough), what a default client negotiates, the server's **mode** (hybrid-preferred, hybrid-required, ...), group preference, HelloRetryRequest upgrade, TLS 1.0-1.2 acceptance, **static RSA key exchange**, ML-DSA authentication, large-ClientHello middlebox detection, certificate chain tiers and lifetime, and (thorough) hybrid key exchange over QUIC/HTTP3. `--starttls smtp\|imap\|pop3\|ftp\|postgres` upgrades in-band first | network |
+| `pqprobe tls <host[:port]>...` | TLS 1.3 hybrid groups (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) and pure ML-KEM groups (`MLKEM768`; thorough adds `MLKEM1024` and `MLKEM512`), the obsolete `X25519Kyber768Draft00` (thorough), what a default client negotiates, the server's **mode** (hybrid-preferred, hybrid-required, ...), group preference, HelloRetryRequest upgrade, TLS 1.0-1.2 acceptance, **static RSA key exchange**, ML-DSA authentication, large-ClientHello middlebox detection, certificate chain tiers and lifetime, and (thorough) hybrid key exchange over QUIC/HTTP3. `--starttls smtp\|imap\|pop3\|ftp\|postgres\|rdp` upgrades in-band first (RDP: the X.224 negotiation that comes before TLS) | network |
 | `pqprobe ssh <host[:port]>...` | PQ hybrids in the server's KEXINIT, a **confirming exchange** per hybrid (proves it works when the host-key signature can be verified, not only that it is listed), the received host key against `known_hosts`, what stock OpenSSH generations negotiate, PQ host-key names, strict KEX | network |
 | `pqprobe scan [target]... [-i FILE] [--nmap FILE]` | A mixed list of TLS, STARTTLS and SSH targets from arguments, a target file (optional SNI column) or the XML of `nmap -oX` | network |
 | `pqprobe wireguard conf <file>...` | `wg-quick` configs: PSK present / valid / non-zero / not reused / not equal to a key / no obvious pattern, Rosenpass hooks, file permissions. **Never prints key material** | file |
@@ -70,7 +70,7 @@ pqprobe explain TLS-MODE                        # what a result means and how to
 | `pqprobe local [--ssh-host H] [--sshd]` | Local `ssh` client: PQ KEX support and the effective `KexAlgorithms` order (`ssh -G`), PQ key types; OpenSSH / OpenSSL / Go / Tailscale versions against the releases that enable PQ; Tailscale hybrid handshakes per peer (experimental). With `--sshd`: the SSH server's effective configuration (`sshd -T`). macOS-aware fixes ([docs/local.md](docs/local.md)) | local tools (`--sshd`: usually root) |
 | `pqprobe explain [ID]` | What a result ID means, how to fix it (nginx, Go, OpenSSL, sshd snippets) and what the check cannot tell; no ID lists them all | none |
 
-Global flags (every command accepts them): `--format text|json|jsonl|csv|html` (`--json` is an alias for `--format json`), `-o FILE`, `--fail-on classical|partial|unknown|none`, `--policy default|cnsa`, `--timeout` (per connection attempt, dial and handshake included; 8 s, 15 s for STARTTLS targets), `--socks5 host:port` (or `ALL_PROXY`), `--color auto|always|never` (the text report is coloured on a terminal; `NO_COLOR` turns it off), `-v`.
+Global flags (every command accepts them): `--format text|json|jsonl|csv|html|cbom` (`--json` is an alias for `--format json`), `-o FILE`, `--fail-on classical|partial|unknown|none`, `--policy default|cnsa`, `--timeout` (per connection attempt, dial and handshake included; 8 s, 15 s for STARTTLS targets), `--socks5 host:port` (or `ALL_PROXY`), `--color auto|always|never` (the text report is coloured on a terminal; `NO_COLOR` turns it off), `-v`.
 Probe flags:
 
 - `tls`, `ssh` and `scan`: `--profile quick|standard|thorough`, `--concurrency N`, `--retries N` (extra attempts after a timeout, reset or early close; default 1, so up to 2 connections per probe), `--all-ips`.
@@ -98,7 +98,7 @@ pqprobe --require hybrid --format html -o report.html scan -i targets.txt
 
 ## Output
 
-`--format text|json|jsonl|csv|html` (`--json` is short for `--format json`) and `-o FILE`. The HTML report is one self-contained file (inline CSS, no JavaScript, a `default-src 'none'` CSP). Text that a server controls (banners, certificate names, error strings) is cleaned of control, bidirectional and zero-width characters before any format is written, CSV cells are neutralised against formula injection, and what a server can make pqprobe hold in memory is bounded. Target syntax (`host[:port[:service]]`, URLs, `-i FILE`, `nmap -oX`), the formats and the hardening in detail: [docs/output.md](docs/output.md).
+`--format text|json|jsonl|csv|html|cbom` (`--json` is short for `--format json`) and `-o FILE`. `cbom` is a CycloneDX 1.6 cryptographic bill of materials, checked against the official schema in CI. The HTML report is one self-contained file (inline CSS, no JavaScript, a `default-src 'none'` CSP). Text that a server controls (banners, certificate names, error strings) is cleaned of control, bidirectional and zero-width characters before any format is written, CSV cells are neutralised against formula injection, and what a server can make pqprobe hold in memory is bounded. Target syntax (`host[:port[:service]]`, URLs, `-i FILE`, `nmap -oX`), the formats and the hardening in detail: [docs/output.md](docs/output.md).
 
 ## Documentation
 
@@ -123,7 +123,7 @@ pqprobe --require hybrid --format html -o report.html scan -i targets.txt
 - The ML-DSA probe follows `draft-ietf-tls-mldsa` code points, which may change before the RFC: a server built against another draft would refuse it. Tested against OpenSSL 4.1.0 only (handshake, and the ML-DSA-65 CertificateVerify signature with Go 1.27's `crypto/mldsa`).
 - SSH: KEXINIT lists what the server **offers**, not what a given client negotiates. `mlkem1024nistp384-sha384` is unverified against a real server; certificates and SHA-1 `ssh-rsa` host keys are not verified (the result is `pass` with evidence `server_key_share`). A KEX name containing `mlkem`, `sntrup`, `kyber` or `ntruprime` is recognized as PQ by its name; only the ML-KEM hybrids and `sntrup761x25519-sha512` in [docs/ssh.md](docs/ssh.md) are exchange-tested.
 - QUIC: `TLS-QUIC-PQ` stops at the server's Initial ServerHello (evidence `server_key_share` or `hello_retry_request`, not a verified Finished), probes the target's own port number over UDP, QUIC v1 only, and is not run through a proxy.
-- STARTTLS: checked against a few public SMTP, IMAP, POP3, FTP and PostgreSQL servers ([docs/tls.md](docs/tls.md#starttls)), and on every CI run against real Postfix and PostgreSQL daemons with TLS enabled.
+- STARTTLS: checked against a few public SMTP, IMAP, POP3, FTP and PostgreSQL servers ([docs/tls.md](docs/tls.md#starttls)), and on every CI run against real Postfix, PostgreSQL and xrdp daemons with TLS enabled.
 - `wireguard live` needs root. Rotation is covered by tests and the lab ([docs/wireguard.md](docs/wireguard.md)); the NetBird status check has not met a live NetBird node.
 - The Tailscale check reads the `Protocol` label that Tailscale's 1.106.4 changelog names; it has not been checked against a live node, and Headscale is not checked.
 - Nothing here validates the *strength* of an implementation, only the negotiated algorithms.
@@ -134,7 +134,6 @@ pqprobe --require hybrid --format html -o report.html scan -i targets.txt
 
 ## Roadmap
 
-- CycloneDX CBOM export (schema not validated yet, so not shipped)
 - QUIC: complete the handshake (Handshake keys, verified Finished) instead of stopping at the ServerHello; a DTLS 1.3 hybrid key-exchange probe
 - Merkle Tree Certificate detection once servers deploy them (Let's Encrypt's stated goal is general availability in early February 2027, per its 2026-12-03 post; a goal, not a commitment)
 - Subdomain discovery (CT logs)

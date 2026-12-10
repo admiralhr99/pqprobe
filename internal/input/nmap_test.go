@@ -130,6 +130,7 @@ func TestNmapService(t *testing.T) {
 		{"pop3", "", "pop3", true},
 		{"ftp", "", "ftp", true},
 		{"postgresql", "", "postgres", true},
+		{"ms-wbt-server", "", "rdp", true},
 		{"http", "", "", false},
 		{"mysql", "", "", false},
 		{"domain", "", "", false},

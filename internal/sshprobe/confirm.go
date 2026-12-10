@@ -345,11 +345,22 @@ func unrunnableResult(name string) check.Result {
 		Detail: "advertised only: pqprobe has no implementation of this method to run"}
 }
 
+func kexSpecRef(method string) string {
+	if len(method) >= 9 && method[:9] == "sntrup761" {
+		return "RFC 9941"
+	}
+	if len(method) >= 5 && method[:5] == "mlkem" {
+		return "RFC 10042"
+	}
+	return "the SSH key-exchange specification"
+}
+
 // confirmResult turns one exchange into a result. control names the exchange
 // that completed with the same server, or is empty.
 func confirmResult(ex *exchange, control string) check.Result {
 	r := check.Result{ID: "SSH-KEX-CONFIRMED", Subject: ex.method,
 		Title: "Hybrid KEX " + ex.method + ": confirmed by an exchange", Raw: ex.raw}
+	spec := kexSpecRef(ex.method)
 	switch ex.outcome {
 	case OutcomeVerified:
 		r.Status, r.Evidence = check.Pass, check.EvidenceHandshake
@@ -360,11 +371,11 @@ func confirmResult(ex *exchange, control string) check.Result {
 	case OutcomeBadSignature:
 		r.Status, r.Evidence = check.Warn, check.EvidenceKeyShare
 		r.Detail = fmt.Sprintf("the server answered (%d-byte value) but its %s signature did not verify against the exchange hash pqprobe computed: "+
-			"either the server's exchange differs from RFC 10042 or pqprobe's does", ex.replyLen, ex.hostKey.Alg)
+			"either the server's exchange differs from %s or pqprobe's does", ex.replyLen, ex.hostKey.Alg, spec)
 		r.Fix = "Cross-check with a real client: ssh -vv -o KexAlgorithms=" + ex.method + " <host>"
 	case OutcomeMalformed:
 		r.Status = check.Warn
-		r.Detail = "the server's reply breaks the layout RFC 10042 defines: " + ex.detail
+		r.Detail = "the server's reply breaks the layout " + spec + " defines: " + ex.detail
 		r.Fix = "Cross-check with a real client: ssh -vv -o KexAlgorithms=" + ex.method + " <host>"
 	case OutcomeRefused:
 		if control != "" {

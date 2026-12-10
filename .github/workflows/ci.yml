@@ -101,20 +101,22 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
-      - name: install and configure Postfix and PostgreSQL
+      - name: install and configure Postfix, PostgreSQL and xrdp
         run: |
           # Preseed postfix so the unattended install leaves a running local MTA.
           echo 'postfix postfix/main_mailer_type select Local only' | sudo debconf-set-selections
           echo 'postfix postfix/mailname string localhost' | sudo debconf-set-selections
           sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postfix postgresql ssl-cert
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postfix postgresql ssl-cert xrdp
           sudo postconf -e 'inet_interfaces = loopback-only'
           sudo postconf -e 'smtpd_tls_security_level = may'
           sudo postconf -e 'smtpd_tls_cert_file = /etc/ssl/certs/ssl-cert-snakeoil.pem'
           sudo postconf -e 'smtpd_tls_key_file = /etc/ssl/private/ssl-cert-snakeoil.key'
           sudo systemctl restart postfix
           sudo systemctl start postgresql
-          for port in 25 5432; do
+          # xrdp's package points /etc/xrdp/{cert,key}.pem at the snakeoil pair.
+          sudo systemctl restart xrdp
+          for port in 25 5432 3389; do
             for _ in $(seq 1 30); do
               if (echo >/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
                 break
@@ -126,6 +128,7 @@ jobs:
         env:
           PQPROBE_STARTTLS_SMTP: 127.0.0.1:25
           PQPROBE_STARTTLS_POSTGRES: 127.0.0.1:5432
+          PQPROBE_STARTTLS_RDP: 127.0.0.1:3389
         run: |
           set -o pipefail
           go test -count=1 -v -run 'TestStartTLSOracle' ./internal/tlsprobe/... | tee starttls-oracle.log
@@ -152,6 +155,25 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           "$(go env GOPATH)/bin/govulncheck" ./...
+      # --format cbom must stay valid CycloneDX 1.6: sample documents are
+      # checked against the official schema (pinned commit, hashes verified).
+      - name: CycloneDX schema check of --format cbom
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/cbom"
+          mkdir -p "$dir"
+          base=https://raw.githubusercontent.com/CycloneDX/specification/55343ba19dee1785acf1ce9191540d5fd7b590db/schema
+          for f in bom-1.6.schema.json spdx.schema.json jsf-0.82.schema.json; do
+            curl -fsSL -o "$dir/$f" "$base/$f"
+          done
+          (cd "$dir" && sha256sum -c - <<'EOF'
+          3e92dddbc30cf7f6a02b80f0942b1a4cfd4fb1c26f1dfc4310afa9d613cafb93  bom-1.6.schema.json
+          8bae002c25e723db7ee1f26afde680ae1a2b1a8f6b4b4b0fd65dc3becb090aae  jsf-0.82.schema.json
+          baa9d3bd1ed57b6751b0887edead6b5063ff53ff7429cf85d476c6c94af0166e  spdx.schema.json
+          EOF
+          )
+          PQPROBE_CBOM_OUT="$dir" go test -count=1 -run '^TestCBOMSample$' ./internal/cli/
+          pipx run --spec check-jsonschema==0.40.0 check-jsonschema --schemafile "$dir/bom-1.6.schema.json" "$dir"/cbom-*.json
 
   cross-build:
     runs-on: ubuntu-latest

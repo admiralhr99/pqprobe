@@ -60,7 +60,7 @@ func sampleReports() []*check.Report {
 
 func TestParseFormat(t *testing.T) {
 	for in, want := range map[string]string{
-		"": "text", "text": "text", "JSON": "json", " csv ": "csv", "jsonl": "jsonl", "HTML": "html",
+		"": "text", "text": "text", "JSON": "json", " csv ": "csv", "jsonl": "jsonl", "HTML": "html", "CBOM": "cbom",
 	} {
 		got, err := parseFormat(in)
 		if err != nil || got != want {
@@ -243,6 +243,7 @@ func TestRenderRejectsAnUnknownFormatAndHandlesAnEmptyScan(t *testing.T) {
 		formatJSONL: "",
 		formatCSV:   "target,ip,service",
 		formatHTML:  "0 targets",
+		formatCBOM:  `"bomFormat": "CycloneDX"`,
 		"":          "summary: 0 pq",
 	} {
 		buf.Reset()

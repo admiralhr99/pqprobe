@@ -81,10 +81,10 @@ func TestBenchmarks(t *testing.T) {
 			t.Fatalf("%d %s", total, g)
 		}
 	})
-	t.Run("x25519 + P-256 + 90 days = 33 (F)", func(t *testing.T) {
+	t.Run("x25519 + P-256 leaf + 90 days = 29 (F)", func(t *testing.T) {
 		f := base
 		f.KexGroup, f.Chain = rawtls.GroupX25519, chainOf(t, ec(t, elliptic.P256()), 90, now)
-		if total, _, g := points(t, f); total != 33 || g != "F" {
+		if total, _, g := points(t, f); total != 29 || g != "F" {
 			t.Fatalf("%d %s", total, g)
 		}
 	})
@@ -193,15 +193,152 @@ func TestLifetimeBands(t *testing.T) {
 	}
 }
 
-func TestWeakCertificateGetsNothing(t *testing.T) {
+func TestWeakCertificate(t *testing.T) {
 	k, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := chainOf(t, k, 30, time.Now().Add(-time.Hour))
+	// In date and not shown untrusted: the published 4 points, no lifetime.
 	p, d, valid := chainPoints(c)
-	if p != 0 || valid || !strings.Contains(d, "RSA key of 1024 bits") {
+	if p != 4 || valid || !strings.Contains(d, "RSA key of 1024 bits") {
 		t.Fatalf("%d %v %q", p, valid, d)
+	}
+	if lp, _ := lifetimePoints(c, valid); lp != 0 {
+		t.Fatalf("lifetime %d", lp)
+	}
+	c.TrustChecked, c.Trusted = true, false
+	if p, _, _ := chainPoints(c); p != 0 {
+		t.Fatalf("untrusted weak chain: %d", p)
+	}
+	old := chainOf(t, k, 30, time.Now().Add(-90*24*time.Hour))
+	if p, _, _ := chainPoints(old); p != 0 {
+		t.Fatalf("expired weak chain: %d", p)
+	}
+}
+
+// signerOf returns a key's public half and the key itself as a signer.
+func signerOf(key any) (pub, priv any) {
+	switch k := key.(type) {
+	case *ecdsa.PrivateKey:
+		return &k.PublicKey, k
+	case *rsa.PrivateKey:
+		return &k.PublicKey, k
+	}
+	return nil, nil
+}
+
+// servedChain returns the leaf and an intermediate CA as a server sends them:
+// root (P-384, not served) -> intermediate (caKey) -> leaf (leafKey).
+func servedChain(t *testing.T, leafKey, caKey any, days int, notBefore time.Time) *certinfo.Chain {
+	t.Helper()
+	rootKey := ec(t, elliptic.P384())
+	mk := func(serial int64, cn string, tmpl, parent *x509.Certificate, pub, signer any) *x509.Certificate {
+		tmpl.SerialNumber, tmpl.Subject = big.NewInt(serial), pkix.Name{CommonName: cn}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	ca := func() *x509.Certificate {
+		return &x509.Certificate{
+			NotBefore: notBefore.Add(-24 * time.Hour), NotAfter: notBefore.Add(3650 * 24 * time.Hour),
+			IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		}
+	}
+	rootTmpl := ca()
+	root := mk(1, "Root", rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	caPub, caPriv := signerOf(caKey)
+	inter := mk(2, "Issuing CA", ca(), root, caPub, rootKey)
+	leafPub, _ := signerOf(leafKey)
+	leaf := mk(3, "s.test", &x509.Certificate{
+		NotBefore: notBefore, NotAfter: notBefore.Add(time.Duration(days) * 24 * time.Hour),
+	}, inter, leafPub, caPriv)
+	return certinfo.Analyze([][]byte{leaf.Raw, inter.Raw}, certinfo.Options{})
+}
+
+func TestP256CA(t *testing.T) {
+	now := time.Now().Add(-time.Hour)
+	hybrid := Facts{TLS13: true, Legacy: LegacyDisabled, KexGroup: rawtls.GroupX25519MLKEM768,
+		Now: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)}
+
+	t.Run("P-384 leaf under a P-256 CA: no certificate points", func(t *testing.T) {
+		f := hybrid
+		f.Chain = servedChain(t, ec(t, elliptic.P384()), ec(t, elliptic.P256()), 90, now)
+		s := Compute(f)
+		total, parts, g := points(t, f)
+		if total != 60 || g != "C" || parts["Certificate chain"] != 0 || parts["Leaf lifetime"] != 0 {
+			t.Fatalf("%d %s %v", total, g, parts)
+		}
+		if !strings.Contains(strings.Join(s.Notes, " "), "withheld") || !strings.Contains(s.Parts[2].Detail, "Issuing CA") {
+			t.Fatalf("notes %v detail %q", s.Notes, s.Parts[2].Detail)
+		}
+	})
+	t.Run("from 2027-03-15 the grade is F", func(t *testing.T) {
+		f := hybrid
+		f.Now = P256CACutoff
+		f.Chain = servedChain(t, ec(t, elliptic.P384()), ec(t, elliptic.P256()), 90, now)
+		if total, _, g := points(t, f); total != 60 || g != "F" {
+			t.Fatalf("%d %s", total, g)
+		}
+		f.Now = P256CACutoff.Add(-time.Second)
+		if _, _, g := points(t, f); g != "C" {
+			t.Fatalf("the day before: %s", g)
+		}
+	})
+	t.Run("a weak chain is rated first", func(t *testing.T) {
+		weak, err := rsa.GenerateKey(rand.Reader, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := hybrid
+		f.Chain = servedChain(t, weak, ec(t, elliptic.P256()), 90, now)
+		if _, parts, _ := points(t, f); parts["Certificate chain"] != 4 {
+			t.Fatalf("%v", parts)
+		}
+		f.Now = P256CACutoff
+		if _, _, g := points(t, f); g != "F" {
+			t.Fatalf("grade %s", g)
+		}
+	})
+	t.Run("P-256 leaf under a P-384 CA: 2 points plus lifetime", func(t *testing.T) {
+		f := hybrid
+		f.Chain = servedChain(t, ec(t, elliptic.P256()), ec(t, elliptic.P384()), 90, now)
+		total, parts, g := points(t, f)
+		if parts["Certificate chain"] != 2 || parts["Leaf lifetime"] != 12 || total != 74 || g != "B" {
+			t.Fatalf("%d %s %v", total, g, parts)
+		}
+	})
+	t.Run("RSA-2048 leaf under a P-384 CA: unchanged", func(t *testing.T) {
+		k, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := hybrid
+		f.Chain = servedChain(t, k, ec(t, elliptic.P384()), 90, now)
+		if total, _, _ := points(t, f); total != 90 {
+			t.Fatalf("%d", total)
+		}
+	})
+}
+
+func TestPostQuantumChainLifetimeIsFull(t *testing.T) {
+	nb := time.Now().Add(-time.Hour)
+	c := &certinfo.Chain{
+		Certs:   []certinfo.Cert{{KeyAlg: "ML-DSA-65", SigAlg: "ML-DSA-65", Tier: certinfo.TierPostQuantum, NotBefore: nb, NotAfter: nb.Add(398 * 24 * time.Hour)}},
+		Weakest: certinfo.TierPostQuantum,
+	}
+	if lp, d := lifetimePoints(c, true); lp != MaxLifetime || !strings.Contains(d, "post-quantum") {
+		t.Fatalf("%d %q", lp, d)
+	}
+	c.ClassicalSigner = "leaf signed SHA256-RSA"
+	if lp, _ := lifetimePoints(c, true); lp != 4 {
+		t.Fatalf("classical signer: %d", lp)
 	}
 }
 

@@ -73,6 +73,8 @@ func nmapService(name, tunnel string) (string, bool) {
 		return string(starttls.FTP), true
 	case "postgresql", "postgres":
 		return string(starttls.Postgres), true
+	case "ms-wbt-server", "rdp": // Nmap's name for RDP
+		return string(starttls.RDP), true
 	}
 	return "", false
 }
