@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/admiralhr99/pqprobe/internal/check"
+	"github.com/admiralhr99/pqprobe/internal/sshprobe"
+	"github.com/admiralhr99/pqprobe/internal/tlsprobe"
 )
 
 // --format cbom writes a CycloneDX 1.6 Cryptography Bill of Materials: one
@@ -84,7 +86,8 @@ func cbomUUID() string {
 }
 
 // cbomAlgo is what the CBOM says about one algorithm. level is the NIST
-// security category of FIPS 203 (ML-KEM-512 1, -768 3, -1024 5), 0 for a
+// security category of FIPS 203/204/205 (ML-KEM-512 1, -768 3, -1024 5;
+// ML-DSA-44 2, -65 3, -87 5; SLH-DSA-128 1, -192 3, -256 5), 0 for a
 // classical algorithm a quantum computer breaks, and -1 where NIST assigned
 // none (sntrup761, the Kyber draft), in which case the field is left out.
 type cbomAlgo struct {
@@ -94,11 +97,30 @@ type cbomAlgo struct {
 	oid       string
 }
 
+var slhdsaCBOM = map[string]cbomAlgo{
+	"slhdsa_sha2_128s":  {primitive: "signature", param: "128s", level: 1, oid: "2.16.840.1.101.3.4.3.20"},
+	"slhdsa_sha2_128f":  {primitive: "signature", param: "128f", level: 1, oid: "2.16.840.1.101.3.4.3.21"},
+	"slhdsa_sha2_192s":  {primitive: "signature", param: "192s", level: 3, oid: "2.16.840.1.101.3.4.3.22"},
+	"slhdsa_sha2_192f":  {primitive: "signature", param: "192f", level: 3, oid: "2.16.840.1.101.3.4.3.23"},
+	"slhdsa_sha2_256s":  {primitive: "signature", param: "256s", level: 5, oid: "2.16.840.1.101.3.4.3.24"},
+	"slhdsa_sha2_256f":  {primitive: "signature", param: "256f", level: 5, oid: "2.16.840.1.101.3.4.3.25"},
+	"slhdsa_shake_128s": {primitive: "signature", param: "128s", level: 1, oid: "2.16.840.1.101.3.4.3.26"},
+	"slhdsa_shake_128f": {primitive: "signature", param: "128f", level: 1, oid: "2.16.840.1.101.3.4.3.27"},
+	"slhdsa_shake_192s": {primitive: "signature", param: "192s", level: 3, oid: "2.16.840.1.101.3.4.3.28"},
+	"slhdsa_shake_192f": {primitive: "signature", param: "192f", level: 3, oid: "2.16.840.1.101.3.4.3.29"},
+	"slhdsa_shake_256s": {primitive: "signature", param: "256s", level: 5, oid: "2.16.840.1.101.3.4.3.30"},
+	"slhdsa_shake_256f": {primitive: "signature", param: "256f", level: 5, oid: "2.16.840.1.101.3.4.3.31"},
+}
+
 // cbomClassify maps an algorithm name from a result to its CBOM facts. The
-// ML-KEM cases come first: hybrid names also contain the curve's name.
+// ML-KEM and ML-DSA cases come first: hybrid/composite names also contain the
+// classical curve's name.
 func cbomClassify(name string) (cbomAlgo, bool) {
 	s := strings.ToLower(strings.TrimSpace(name))
 	pure := func(n string) bool { return s == n || s == strings.ReplaceAll(n, "mlkem", "ml-kem-") }
+	if a, ok := slhdsaCBOM[s]; ok {
+		return a, true
+	}
 	switch {
 	case s == "":
 		return cbomAlgo{}, false
@@ -120,6 +142,24 @@ func cbomClassify(name string) (cbomAlgo, bool) {
 			a.oid = "2.16.840.1.101.3.4.4.1"
 		}
 		return a, true
+	case strings.Contains(s, "mldsa87") || strings.Contains(s, "ml-dsa-87"):
+		a := cbomAlgo{primitive: "signature", param: "87", level: 5}
+		if s == "mldsa87" || s == "ml-dsa-87" {
+			a.oid = "2.16.840.1.101.3.4.3.19"
+		}
+		return a, true
+	case strings.Contains(s, "mldsa65") || strings.Contains(s, "ml-dsa-65"):
+		a := cbomAlgo{primitive: "signature", param: "65", level: 3}
+		if s == "mldsa65" || s == "ml-dsa-65" {
+			a.oid = "2.16.840.1.101.3.4.3.18"
+		}
+		return a, true
+	case strings.Contains(s, "mldsa44") || strings.Contains(s, "ml-dsa-44"):
+		a := cbomAlgo{primitive: "signature", param: "44", level: 2}
+		if s == "mldsa44" || s == "ml-dsa-44" {
+			a.oid = "2.16.840.1.101.3.4.3.17"
+		}
+		return a, true
 	case strings.Contains(s, "sntrup761"), strings.Contains(s, "kyber768"):
 		return cbomAlgo{primitive: "kem", level: -1}, true
 	case s == "x25519" || strings.HasPrefix(s, "curve25519-sha256"):
@@ -135,10 +175,16 @@ func cbomClassify(name string) (cbomAlgo, bool) {
 }
 
 // cbomObserved returns the algorithm a result shows in use, if any: a passing
-// result, or the group a default client negotiated whatever its rating.
+// result, the group a default client negotiated whatever its rating, or a
+// post-quantum signature seen in a completed exchange (TLS-MLDSA, or an SSH
+// host key whose signature a confirming exchange verified).
 func cbomObserved(res check.Result) (string, bool) {
-	negotiated := res.ID == "TLS-KEX-NEGOTIATED" && res.Status != check.Unknown
-	if res.Status != check.Pass && !negotiated {
+	// What a default client got, and a host key whose signature a confirming
+	// exchange verified, are in use whatever their status (a warning about a
+	// classical pick, or a pre-10.6 experimental host-key name).
+	inUse := (res.ID == "TLS-KEX-NEGOTIATED" && res.Status != check.Unknown) ||
+		(res.ID == "SSH-HOSTKEY-PQ" && res.Evidence == check.EvidenceHandshake)
+	if res.Status != check.Pass && !inUse {
 		return "", false
 	}
 	if res.Subject != "" {
@@ -163,6 +209,27 @@ func cbomObserved(res check.Result) (string, bool) {
 		if f := strings.Fields(res.Detail); len(f) > 0 {
 			if _, ok := cbomClassify(f[0]); ok {
 				return f[0], true
+			}
+		}
+	case "TLS-MLDSA":
+		// A completed handshake signed with a post-quantum signature scheme.
+		if after, ok := strings.CutPrefix(res.Detail, tlsprobe.MLDSAAuthPrefix); ok {
+			if f := strings.Fields(after); len(f) > 0 {
+				if _, ok := cbomClassify(f[0]); ok {
+					return f[0], true
+				}
+			}
+		}
+	case "SSH-HOSTKEY-PQ":
+		// Only when a confirming exchange verified the host key's signature;
+		// advertised-only host keys stay out of the CBOM.
+		if res.Evidence == check.EvidenceHandshake {
+			if _, after, ok := strings.Cut(res.Detail, sshprobe.ObservedHostKeyMarker); ok {
+				if f := strings.Fields(after); len(f) > 0 {
+					if _, ok := cbomClassify(f[0]); ok {
+						return f[0], true
+					}
+				}
 			}
 		}
 	}
@@ -215,8 +282,13 @@ func writeCBOM(w io.Writer, version string, reps []*check.Report) error {
 	for i, r := range reps {
 		ref := fmt.Sprintf("target-%d", i+1)
 		ptype, pversion := cbomProtocol(r.Service)
-		if t := r.Find("TLS-13"); r.Service == "tls" && t != nil && t.Status == check.Pass {
-			pversion = "1.3"
+		if t := r.Find("TLS-13"); r.Service == "tls" && t != nil {
+			switch {
+			case t.Status == check.Pass:
+				pversion = "1.3"
+			case t.Status == check.Fail && t.Detail == tlsprobe.TLS12OnlyDetail:
+				pversion = "1.2"
+			}
 		}
 		var props []cbomProperty
 		addProp(&props, "pqprobe:service", r.Service)

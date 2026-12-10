@@ -134,7 +134,11 @@ func chainPoints(c *certinfo.Chain) (pts int, detail string, valid bool) {
 	case c.Expired:
 		return 0, "chain outside its validity period: " + c.ExpiredWhat, false
 	case c.TrustChecked && !c.Trusted:
-		return 0, "chain does not verify against the system roots: " + c.TrustErr, false
+		roots := "the system roots"
+		if c.CustomRoots {
+			roots = "the system roots plus the --ca-cert bundle"
+		}
+		return 0, "chain does not verify against " + roots + ": " + c.TrustErr, false
 	}
 	w := c.Certs[c.WeakestIndex]
 	detail = fmt.Sprintf("weakest non-root link %s (%s)", w.KeyAlg, w.Tier)

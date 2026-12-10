@@ -172,6 +172,11 @@ func stockHostKeyNote(server []string) string {
 	}
 }
 
+// ObservedHostKeyMarker is appended to the SSH-HOSTKEY-PQ detail when a
+// confirming exchange verified the post-quantum host key's signature, and is
+// followed by the host key type. The CBOM writer reads it.
+const ObservedHostKeyMarker = "; observed: pqprobe offered it first and the server's "
+
 // markObservedHostKey records on SSH-HOSTKEY-PQ that a confirming exchange
 // saw the server sign with its post-quantum host key and the signature
 // verified: observed use, not only an advertised name.
@@ -182,7 +187,7 @@ func markObservedHostKey(rep *check.Report, ex *exchange) {
 	for i := range rep.Results {
 		if rep.Results[i].ID == "SSH-HOSTKEY-PQ" {
 			rep.Results[i].Evidence = check.EvidenceHandshake
-			rep.Results[i].Detail += "; observed: pqprobe offered it first and the server's " + cleanText(ex.hostKey.Type) +
+			rep.Results[i].Detail += ObservedHostKeyMarker + cleanText(ex.hostKey.Type) +
 				" signature over the exchange hash verified"
 		}
 	}
