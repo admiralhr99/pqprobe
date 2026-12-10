@@ -429,8 +429,9 @@ func TestDialogues(t *testing.T) {
 		}},
 		{name: "rdp injected bytes after confirm", proto: RDP, msg: "after its reply", server: func(s *script) {
 			rdpRequest(s)
-			rdpReply(s, 0x02, 0x01)
-			s.say("EXTRA")
+			// One write, like the other injection cases: the bytes must be on
+			// the wire with the confirm, or the client may finish first.
+			s.say("\x03\x00\x00\x13\x0e\xd0\x00\x00\x12\x34\x00\x02\x00\x08\x00\x01\x00\x00\x00EXTRA")
 			s.drain()
 		}},
 	}
