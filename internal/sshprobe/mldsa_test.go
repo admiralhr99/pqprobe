@@ -58,7 +58,8 @@ func TestOracleMLDSAHostKey(t *testing.T) {
 	if rep.Auth != check.AuthPQ {
 		t.Fatalf("only a PQ host key is offered: auth %s", rep.Auth)
 	}
-	if hk := rep.Find("SSH-HOSTKEY-PQ"); hk.Evidence != check.EvidenceHandshake || !strings.Contains(hk.Detail, "observed") {
+	// The CBOM writer finds the host key type after ObservedHostKeyMarker.
+	if hk := rep.Find("SSH-HOSTKEY-PQ"); hk.Evidence != check.EvidenceHandshake || !strings.Contains(hk.Detail, ObservedHostKeyMarker+keyType+" ") {
 		t.Fatalf("verified PQ host key not marked as observed: %+v", hk)
 	}
 	for _, r := range rep.Results {

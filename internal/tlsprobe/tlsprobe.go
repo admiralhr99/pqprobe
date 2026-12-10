@@ -231,14 +231,44 @@ func ctrlDetail(c outcome) string {
 }
 
 func certInfo(st *tls.ConnectionState) check.Result {
+	return certInfoCerts(st.PeerCertificates)
+}
+
+// TLS12OnlyDetail is the TLS-13 detail for a server that completed TLS 1.2
+// and no TLS 1.3 handshake. The CBOM writer reads it.
+const TLS12OnlyDetail = "server negotiated TLS 1.2 only; hybrid key exchange needs TLS 1.3"
+
+// parseServed parses a served chain as raw DER, for when only the raw engine
+// completed a handshake. The leaf must parse, since the checks treat the
+// first certificate as the leaf; a later certificate that does not parse is
+// left out.
+func parseServed(der [][]byte) []*x509.Certificate {
+	if len(der) == 0 {
+		return nil
+	}
+	leaf, err := x509.ParseCertificate(der[0])
+	if err != nil {
+		return nil
+	}
+	out := []*x509.Certificate{leaf}
+	for _, raw := range der[1:] {
+		if c, err := x509.ParseCertificate(raw); err == nil {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// certInfoCerts describes the leaf of a served chain.
+func certInfoCerts(chain []*x509.Certificate) check.Result {
 	res := check.Result{ID: "TLS-CERT", Title: "Server certificate (informational)", Status: check.Info}
-	if len(st.PeerCertificates) == 0 {
+	if len(chain) == 0 {
 		res.Detail = "no certificate presented"
 		return res
 	}
-	leaf := st.PeerCertificates[0]
+	leaf := chain[0]
 	total := 0
-	for _, c := range st.PeerCertificates {
+	for _, c := range chain {
 		total += len(c.Raw)
 	}
 	kt := leaf.PublicKeyAlgorithm.String()
@@ -254,7 +284,7 @@ func certInfo(st *tls.ConnectionState) check.Result {
 		kt = "Ed25519"
 	}
 	res.Detail = fmt.Sprintf("leaf key %s, signature %s, chain %d certs / %d bytes; PQ certificates are not deployed in browsers yet",
-		kt, leaf.SignatureAlgorithm, len(st.PeerCertificates), total)
+		kt, leaf.SignatureAlgorithm, len(chain), total)
 	if strings.Contains(kt, "P-256") || kt == "Ed25519" {
 		res.Detail += "; 256-bit curve and EdDSA keys are inventory items in the NSA advisory of 2026-12-02 (P-384 or RSA-3072+ are the interim keys it names)"
 		res.Fix = "Request an ECDSA P-384 (or RSA 3072+) certificate; with ACME the key type of the CSR decides, and Let's Encrypt issues both P-256 and P-384 end-entity certificates."
@@ -379,8 +409,12 @@ func issuerOf(c *x509.Certificate, chain []*x509.Certificate) *x509.Certificate 
 // normally not served, so they are rarely seen here. It is advisory and never
 // changes the posture.
 func chainP256(st *tls.ConnectionState) check.Result {
+	return chainP256Certs(st.PeerCertificates)
+}
+
+// chainP256Certs is chainP256 for a parsed chain, leaf first.
+func chainP256Certs(chain []*x509.Certificate) check.Result {
 	res := check.Result{ID: "TLS-CHAIN-P256-CA", Title: "ECDSA P-256 CA keys in the served chain (Apple and Chrome distrust from " + ChromeP256Date + ")"}
-	chain := st.PeerCertificates
 	var hits, violations []string
 	cas := 0
 	for i, c := range chain {

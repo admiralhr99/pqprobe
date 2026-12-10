@@ -260,6 +260,10 @@ func hrrForcedResult(hy uint16, ro rawOutcome) check.Result {
 	return res
 }
 
+// MLDSAAuthPrefix starts the detail of a passing TLS-MLDSA result and is
+// followed by the signature scheme's name. The CBOM writer reads it.
+const MLDSAAuthPrefix = "the server authenticated with "
+
 // mldsaResult reports whether the server can authenticate with ML-DSA.
 func mldsaResult(ro rawOutcome, tls13Seen, tls12Only bool) check.Result {
 	res := check.Result{ID: "TLS-MLDSA", Title: "ML-DSA certificate authentication (client accepts only ML-DSA signatures)", Raw: rawText(ro)}
@@ -275,7 +279,7 @@ func mldsaResult(ro rawOutcome, tls13Seen, tls12Only bool) check.Result {
 		res.Fix = "Check the server's ML-DSA certificate and key pair; compare with openssl s_client -sigalgs mldsa65 from another network."
 	case ro.completed() && rawtls.SigIsPQ(o.SigScheme):
 		res.Status, res.Evidence = check.Pass, check.EvidenceHandshake
-		res.Detail = "the server authenticated with " + rawtls.SigName(o.SigScheme) + " (post-quantum signature)"
+		res.Detail = MLDSAAuthPrefix + rawtls.SigName(o.SigScheme) + " (post-quantum signature)"
 		if o.SigCheck == rawtls.SigCheckVerified {
 			res.Detail += "; the CertificateVerify signature verified with the certificate's ML-DSA key"
 		} else {

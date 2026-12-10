@@ -307,7 +307,7 @@ func assemble(r *runner, rep *check.Report) {
 			Detail: "TLS 1.3 handshake completed with a raw probe; the crypto/tls handshakes did not complete"})
 	case t12.state != nil:
 		rep.Add(check.Result{ID: "TLS-13", Title: "TLS 1.3", Status: check.Fail,
-			Detail: "server negotiated TLS 1.2 only; hybrid key exchange needs TLS 1.3",
+			Detail: TLS12OnlyDetail,
 			Fix:    "Enable TLS 1.3 on the server."})
 	case tls12Only:
 		rep.Add(check.Result{ID: "TLS-13", Title: "TLS 1.3", Status: check.Fail, Evidence: check.EvidenceServerHello,
@@ -501,7 +501,8 @@ func assemble(r *runner, rep *check.Report) {
 		certState = t12.state
 	}
 	var chain *certinfo.Chain
-	if der := chainDER(certState, r); len(der) > 0 {
+	der := chainDER(certState, r)
+	if len(der) > 0 {
 		// The name check uses the SNI name (or a DNS host). A bare IP target
 		// without --sni is not checked: few certificates list IP addresses, and
 		// the server picked its certificate without a name to go on.
@@ -510,6 +511,13 @@ func assemble(r *runner, rep *check.Report) {
 	if certState != nil {
 		rep.Add(certInfo(certState))
 		rep.Add(chainP256(certState))
+	} else if certs := parseServed(der); len(certs) > 0 {
+		// Only a raw probe completed (a server that accepts nothing but pure
+		// ML-KEM, or holds only an ML-DSA certificate): its chain is what
+		// TLS-CERT-CHAIN and --score rate, so the other certificate checks
+		// read it too.
+		rep.Add(certInfoCerts(certs))
+		rep.Add(chainP256Certs(certs))
 	}
 	for _, res := range chainResults(chain) {
 		rep.Add(res)

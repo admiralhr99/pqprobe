@@ -156,7 +156,13 @@ func TestOpenSSLPureOnlyServer(t *testing.T) {
 	if r.Mode != check.ModePurePQRequired || r.Fallback != check.FallbackRefused || r.Posture != check.PosturePQ {
 		t.Fatalf("mode %s fallback %s posture %s; results %+v", r.Mode, r.Fallback, r.Posture, r.Results)
 	}
-	present(t, r, map[string]check.Status{"TLS-PURE-MLKEM768": check.Pass, "TLS-REQUIRE": check.Pass})
+	// Only the raw pure-ML-KEM probe completes, so the certificate checks
+	// must read its chain: TLS-CERT-CHAIN and --score do, and so must these.
+	present(t, r, map[string]check.Status{"TLS-PURE-MLKEM768": check.Pass, "TLS-REQUIRE": check.Pass,
+		"TLS-CERT": check.Info, "TLS-CHAIN-P256-CA": check.Info})
+	if res := r.Find("TLS-CERT"); res != nil && !strings.Contains(res.Detail, "ECDSA-P-384") {
+		t.Errorf("TLS-CERT should describe the P-384 leaf: %q", res.Detail)
+	}
 	if res := r.Find("TLS-KEX-X25519MLKEM768"); res == nil || res.Status == check.Pass {
 		t.Errorf("the hybrid group is not offered by this server: %+v", res)
 	}
@@ -188,6 +194,8 @@ func TestOpenSSLMLDSAOnlyServer(t *testing.T) {
 		"TLS-13":                 check.Pass,
 		"TLS-MLDSA":              check.Pass,
 		"TLS-CERT-CHAIN":         check.Pass,
+		"TLS-CERT":               check.Info,
+		"TLS-CHAIN-P256-CA":      check.Info,
 		"TLS-KEX-X25519MLKEM768": check.Unknown,
 		"TLS-REQUIRE":            check.Unknown,
 	})

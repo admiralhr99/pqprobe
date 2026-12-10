@@ -173,6 +173,11 @@ func TestChainGates(t *testing.T) {
 	if p, _, valid := chainPoints(c); p != 0 || valid {
 		t.Fatalf("untrusted: %d %v", p, valid)
 	}
+	c.CustomRoots = true
+	if _, d, _ := chainPoints(c); !strings.Contains(d, "the system roots plus the --ca-cert bundle") {
+		t.Fatalf("untrusted with --ca-cert: %q", d)
+	}
+	c.CustomRoots = false
 	c.TrustChecked = false
 	if p, d, valid := chainPoints(c); p != 24 || !valid || !strings.Contains(d, "trust not verified") {
 		t.Fatalf("unchecked trust: %d %v %q", p, valid, d)
