@@ -70,7 +70,7 @@ pqprobe explain TLS-MODE                        # what a result means and how to
 | `pqprobe local [--ssh-host H] [--sshd]` | Local `ssh` client: PQ KEX support and the effective `KexAlgorithms` order (`ssh -G`), PQ key types; OpenSSH / OpenSSL / Go / Tailscale versions against the releases that enable PQ; Tailscale hybrid handshakes per peer (experimental). With `--sshd`: the SSH server's effective configuration (`sshd -T`). macOS-aware fixes ([docs/local.md](docs/local.md)) | local tools (`--sshd`: usually root) |
 | `pqprobe explain [ID]` | What a result ID means, how to fix it (nginx, Go, OpenSSL, sshd snippets) and what the check cannot tell; no ID lists them all | none |
 
-Global flags (every command accepts them): `--format text|json|jsonl|csv|html` (`--json` is an alias for `--format json`), `-o FILE`, `--fail-on classical|partial|unknown|none`, `--policy default|cnsa`, `--timeout` (per connection attempt, dial and handshake included; 8 s, 15 s for STARTTLS targets), `--socks5 host:port` (or `ALL_PROXY`), `-v`.
+Global flags (every command accepts them): `--format text|json|jsonl|csv|html` (`--json` is an alias for `--format json`), `-o FILE`, `--fail-on classical|partial|unknown|none`, `--policy default|cnsa`, `--timeout` (per connection attempt, dial and handshake included; 8 s, 15 s for STARTTLS targets), `--socks5 host:port` (or `ALL_PROXY`), `--color auto|always|never` (the text report is coloured on a terminal; `NO_COLOR` turns it off), `-v`.
 Probe flags:
 
 - `tls`, `ssh` and `scan`: `--profile quick|standard|thorough`, `--concurrency N`, `--retries N` (extra attempts after a timeout, reset or early close; default 1, so up to 2 connections per probe), `--all-ips`.

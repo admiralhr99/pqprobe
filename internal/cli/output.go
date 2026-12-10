@@ -102,16 +102,17 @@ func tagOf(s check.Status) string {
 
 // writeText prints the reports for a terminal. It expects text that has been
 // through sanitized: fields that can hold several lines are flattened here
-// where they sit on one line.
-func writeText(w io.Writer, reps []*check.Report, verbose bool) {
+// where they sit on one line. p adds colour; columns are padded before they
+// are painted, so the layout is the same with and without it.
+func writeText(w io.Writer, reps []*check.Report, verbose bool, p palette) {
 	for _, r := range reps {
-		fmt.Fprintf(w, "== %s  %s  [posture: %s]\n", r.Service, r.Target, r.Posture)
+		fmt.Fprintf(w, "%s  [posture: %s]\n", p.bold(fmt.Sprintf("== %s  %s", r.Service, r.Target)), p.posture(r.Posture, string(r.Posture)))
 		if line := infoLine(r); line != "" {
 			fmt.Fprintf(w, "   %s\n", line)
 		}
-		writeScore(w, r.Score)
+		writeScore(w, r.Score, p)
 		for _, res := range r.Results {
-			fmt.Fprintf(w, "  %-4s  %-26s %s", tagOf(res.Status), res.ID, res.Title)
+			fmt.Fprintf(w, "  %s  %-26s %s", p.status(res.Status, fmt.Sprintf("%-4s", tagOf(res.Status))), res.ID, res.Title)
 			if res.Subject != "" && !strings.Contains(res.Title, res.Subject) {
 				fmt.Fprintf(w, " [%s]", res.Subject)
 			}
@@ -122,29 +123,45 @@ func writeText(w io.Writer, reps []*check.Report, verbose bool) {
 				fmt.Fprintf(w, " [policy:%s]", res.Policy)
 			}
 			if !verbose && weakPass(res) {
-				fmt.Fprintf(w, " [evidence: %s]", res.Evidence)
+				fmt.Fprintf(w, " %s", p.paint(fmt.Sprintf("[evidence: %s]", res.Evidence), sgrYellow))
 			}
 			fmt.Fprintln(w)
 			if verbose && res.Evidence != "" {
-				fmt.Fprintf(w, "        evidence: %s\n", res.Evidence)
+				fmt.Fprintf(w, "        %s\n", p.dim("evidence: "+res.Evidence))
 			}
 			showRaw := res.Raw != "" && (verbose || res.Status == check.Unknown || res.Status == check.Fail)
 			if showRaw {
-				fmt.Fprintf(w, "        raw: %s\n", oneLine(res.Raw))
+				fmt.Fprintf(w, "        %s\n", p.dim("raw: "+oneLine(res.Raw)))
 			}
 			if res.Fix != "" && (res.Status == check.Fail || res.Status == check.Warn) {
-				writeFix(w, res)
+				writeFix(w, res, p)
 			}
 		}
 		for _, n := range r.Notes {
-			fmt.Fprintf(w, "  note: %s\n", flat(n))
+			fmt.Fprintf(w, "  %s %s\n", p.label("note:"), flat(n))
 		}
 		fmt.Fprintln(w)
 	}
 	s := summarize(reps)
-	fmt.Fprintf(w, "summary: %d pq, %d partial, %d classical, %d unknown\n", s.PQ, s.Partial, s.Classical, s.Unknown)
+	count := func(n int, po check.Posture) string {
+		t := fmt.Sprintf("%d %s", n, po)
+		if n == 0 {
+			return t
+		}
+		return p.posture(po, t)
+	}
+	fmt.Fprintf(w, "%s %s, %s, %s, %s\n", p.bold("summary:"), count(s.PQ, check.PosturePQ), count(s.Partial, check.PosturePartial),
+		count(s.Classical, check.PostureClassical), count(s.Unknown, check.PostureUnknown))
 	if s.Require != nil {
-		fmt.Fprintf(w, "require: %d pass, %d fail, %d unknown\n", s.Require.Pass, s.Require.Fail, s.Require.Unknown)
+		req := func(n int, st check.Status, word string) string {
+			t := fmt.Sprintf("%d %s", n, word)
+			if n == 0 {
+				return t
+			}
+			return p.status(st, t)
+		}
+		fmt.Fprintf(w, "%s %s, %s, %s\n", p.bold("require:"), req(s.Require.Pass, check.Pass, "pass"),
+			req(s.Require.Fail, check.Fail, "fail"), req(s.Require.Unknown, check.Unknown, "unknown"))
 	}
 }
 
@@ -176,36 +193,36 @@ func infoLine(r *check.Report) string {
 	return strings.Join(f, "  ")
 }
 
-func writeScore(w io.Writer, s *check.Score) {
+func writeScore(w io.Writer, s *check.Score, p palette) {
 	if s == nil {
 		return
 	}
-	fmt.Fprintf(w, "  score: %d/%d (%s)\n", s.Total, s.Max, s.Grade)
-	for _, p := range s.Parts {
-		line := fmt.Sprintf("    %-24s %3d/%-3d %s", p.Name, p.Points, p.Max, flat(p.Detail))
+	fmt.Fprintf(w, "  %s %d/%d (%s)\n", p.bold("score:"), s.Total, s.Max, p.grade(s.Grade))
+	for _, part := range s.Parts {
+		line := fmt.Sprintf("    %-24s %3d/%-3d %s", part.Name, part.Points, part.Max, flat(part.Detail))
 		fmt.Fprintln(w, strings.TrimRight(line, " "))
 	}
 	for _, n := range s.Notes {
-		fmt.Fprintf(w, "    note: %s\n", flat(n))
+		fmt.Fprintf(w, "    %s %s\n", p.label("note:"), flat(n))
 	}
 }
 
 // writeFix prints a fix hint. A hint that spans lines (a configuration snippet)
 // is indented under the first line, so a line of it can never pass for a line of
 // the report.
-func writeFix(w io.Writer, res check.Result) {
-	const label = "        fix: "
-	pad := strings.Repeat(" ", len(label))
+func writeFix(w io.Writer, res check.Result, p palette) {
+	const indent, label = "        ", "fix: "
+	pad := strings.Repeat(" ", len(indent)+len(label))
 	lines := strings.Split(strings.TrimRight(res.Fix, "\n"), "\n")
 	for i, l := range lines {
 		l = strings.TrimRight(l, " \t")
 		if i == 0 {
-			fmt.Fprintf(w, "%s%s", label, l)
+			fmt.Fprintf(w, "%s%s %s", indent, p.label(strings.TrimSpace(label)), l)
 		} else {
 			fmt.Fprintf(w, "\n%s%s", pad, l)
 		}
 	}
-	fmt.Fprintf(w, "  (pqprobe explain %s)\n", res.ID)
+	fmt.Fprintf(w, "  %s\n", p.dim("(pqprobe explain "+res.ID+")"))
 }
 
 // flat puts text on one line: every run of whitespace, newlines included,

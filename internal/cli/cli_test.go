@@ -38,7 +38,7 @@ func TestWriteTextShowsRawAndFixOnlyWhereUseful(t *testing.T) {
 	rep.Add(check.Result{ID: "A", Title: "a", Status: check.Fail, Raw: "boom", Fix: "do x"})
 	rep.Add(check.Result{ID: "B", Title: "b", Status: check.Pass, Raw: "hidden", Fix: "hidden fix"})
 	var buf bytes.Buffer
-	writeText(&buf, []*check.Report{rep}, false)
+	writeText(&buf, []*check.Report{rep}, false, palette{})
 	out := buf.String()
 	for _, want := range []string{"raw: boom", "fix: do x", "posture: classical", "summary: 0 pq, 0 partial, 1 classical, 0 unknown"} {
 		if !strings.Contains(out, want) {

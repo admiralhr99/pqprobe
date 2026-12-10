@@ -13,8 +13,8 @@ func TestWriteTextEvidencePolicyAndExplainHint(t *testing.T) {
 	r.Posture = check.PosturePartial
 	r.Add(check.Result{ID: "TLS-NSA-LIST", Title: "t", Status: check.Warn, Fix: "do x", Evidence: check.EvidenceDerived, Policy: "cnsa"})
 	var quiet, loud bytes.Buffer
-	writeText(&quiet, []*check.Report{r}, false)
-	writeText(&loud, []*check.Report{r}, true)
+	writeText(&quiet, []*check.Report{r}, false, palette{})
+	writeText(&loud, []*check.Report{r}, true, palette{})
 	if strings.Contains(quiet.String(), "evidence:") {
 		t.Fatal("evidence shown without -v")
 	}
