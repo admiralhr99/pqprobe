@@ -72,7 +72,7 @@ func TestAuthInEveryFormat(t *testing.T) {
 // the text report even without -v; a proven pass does not need to.
 func TestTextShowsWeakEvidenceOnPasses(t *testing.T) {
 	var b bytes.Buffer
-	writeText(&b, sanitized([]*check.Report{authReport()}), false)
+	writeText(&b, sanitized([]*check.Report{authReport()}), false, palette{})
 	out := b.String()
 	for _, want := range []string{"offered [evidence: advertised]", "[evidence: server_key_share]"} {
 		if !strings.Contains(out, want) {

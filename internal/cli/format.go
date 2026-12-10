@@ -111,9 +111,15 @@ func sanitized(reps []*check.Report) []*check.Report {
 	return out
 }
 
-// render writes the reports in the format. It is the one place that output
-// passes through: the text is sanitized here, whatever the format.
+// render writes the reports in the format, without colour.
 func render(w io.Writer, format, version string, reps []*check.Report, verbose bool) error {
+	return renderColor(w, format, version, reps, verbose, palette{})
+}
+
+// renderColor is render with a palette for the text format; the other formats
+// never carry escape sequences. It is the one place that output passes
+// through: the text is sanitized here, whatever the format.
+func renderColor(w io.Writer, format, version string, reps []*check.Report, verbose bool, p palette) error {
 	reps = sanitized(reps)
 	switch format {
 	case formatJSON:
@@ -125,7 +131,7 @@ func render(w io.Writer, format, version string, reps []*check.Report, verbose b
 	case formatHTML:
 		return writeHTML(w, version, reps, verbose)
 	case formatText, "":
-		writeText(w, reps, verbose)
+		writeText(w, reps, verbose, p)
 		return nil
 	}
 	return fmt.Errorf("unknown format %q", format)

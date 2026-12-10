@@ -12,11 +12,13 @@
 
 | Format | Notes |
 |---|---|
-| `text` | Terminal report, one block per target, a `summary:` line and, with `--require`, a `require:` line |
+| `text` | Terminal report, one block per target, a `summary:` line and, with `--require`, a `require:` line. Coloured on a terminal (see below) |
 | `json` | One document: `tool`, `version`, `generated`, `reports[]`, `summary` (with `require` counts when a gate is set) |
 | `jsonl` | One JSON object per line, one per report: `tool`, `version` and `generated` next to the report's own fields |
 | `csv` | One row per result, 19 columns (`auth` follows `posture`), the report's facts repeated on every row. A cell gets a leading `'` when its first character that is not white space is a formula character (`=`, `+`, `-`, `@`, or their fullwidth forms), because some importers trim leading spaces, and when it starts with a tab, CR or LF |
 | `html` | **One self-contained file**: inline CSS, no JavaScript, no external resources, a CSP of `default-src 'none'; style-src 'unsafe-inline'`, light and dark, print styles. A split bar, an index and one card per target with the score meters and the result table |
+
+**Colour** (`--color auto|always|never`, default `auto`). Statuses are coloured by meaning: `PASS` green, `FAIL` red, `WARN` yellow, `INFO` cyan, `UNKN` magenta, and postures, the score grade and the summary counts follow the same scheme; raw errors and evidence lines are dimmed. `auto` colours only when the text report goes to a terminal: not with `-o`, not into a pipe, not when `NO_COLOR` is set to anything ([no-color.org](https://no-color.org)) or `TERM=dumb`; on Windows it turns on the console's escape-sequence mode first and stays plain where that fails. `always` colours wherever the text goes (for `less -R`), overriding `NO_COLOR`; `never` turns it off. Log lines on stderr follow the same rule. JSON, JSONL, CSV and HTML never carry escape sequences, and colour adds escape sequences to the text report without changing any other character of it.
 
 `-o` writes through a temporary file in the same directory (mode 0600, created exclusively under a random name) and renames it, so a failed run never leaves a half-written report, and prints `wrote N report(s) to FILE` on stderr. A symlink at the destination is replaced, never written through. A run killed outright (SIGKILL) can leave a `.pqprobe-*` file of mode 0600 behind.
 Text a scan reads from servers it does not control (banners, certificate names, error strings) is cleaned of control characters, bidirectional overrides, zero-width and separator characters at **one point** before any format is written, so no field can forge a result, header or summary line or smuggle a terminal escape sequence. The HTML report escapes every value by context with `html/template`; tests feed attribute-breaking, script and SVG payloads through every field and check that no element, event handler or link appears.

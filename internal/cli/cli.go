@@ -74,6 +74,7 @@ type opts struct {
 	json        bool   // --json, the alias of --format json
 	formatFlag  string // --format as given
 	output      string // --output: write the report here instead of stdout
+	color       string // --color: auto, always or never
 	socks5      string
 	timeout     time.Duration
 	timeoutSet  bool // --timeout was given: it also covers STARTTLS targets
@@ -122,16 +123,16 @@ type app struct {
 	resolver resolver  // --all-ips lookups: net.DefaultResolver
 	stdin    io.Reader // -i - and --nmap -: os.Stdin
 	errw     io.Writer // notices that are not log lines: os.Stderr
+	logOut   io.Writer // log lines: os.Stderr; nil in tests, which keep a.log as it is
 }
 
 // Execute runs the CLI and returns the process exit code.
 func Execute(version string) int {
-	a := &app{version: version, out: os.Stdout}
+	a := &app{version: version, out: os.Stdout, logOut: os.Stderr}
 	if home, err := os.UserHomeDir(); err == nil {
 		a.defaultKnownHosts = filepath.Join(home, ".ssh", "known_hosts")
 	}
-	// Probes of different targets run at once and log from their goroutines.
-	a.log = zerolog.New(zerolog.ConsoleWriter{Out: zerolog.SyncWriter(os.Stderr), TimeFormat: time.TimeOnly}).With().Timestamp().Logger().Level(zerolog.WarnLevel)
+	a.log = zerolog.New(a.logWriter()).With().Timestamp().Logger().Level(zerolog.WarnLevel)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -172,8 +173,12 @@ active, or a --require could not be decided).`,
 	f.StringVar(&a.o.failOn, "fail-on", "none", "exit 2 when a posture is at or below: classical|partial|unknown|none")
 	f.StringVar(&a.o.policy, "policy", "default", "default|cnsa: cnsa turns the NSA-advisory results into warnings and caps a pq posture at partial")
 	f.BoolVarP(&a.o.verbose, "verbose", "v", false, "show raw errors and debug logs")
+	f.StringVar(&a.o.color, "color", colorAuto, "colour the text report: auto (terminal only, off with NO_COLOR)|always|never")
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		a.o.timeoutSet = cmd.Flags().Changed("timeout")
+		if a.logOut != nil {
+			a.log = a.log.Output(a.logWriter())
+		}
 		if a.o.verbose {
 			a.log = a.log.Level(zerolog.DebugLevel)
 		}
@@ -193,6 +198,9 @@ active, or a --require could not be decided).`,
 // end, or never notice: it runs before anything is probed.
 func (a *app) validate(cmd *cobra.Command) error {
 	if _, err := a.o.format(); err != nil {
+		return err
+	}
+	if _, err := parseColor(a.o.color); err != nil {
 		return err
 	}
 	if !check.ValidFailOn(a.o.failOn) {
@@ -244,8 +252,9 @@ func (a *app) emit() error {
 	if err != nil {
 		return err
 	}
+	p := palette{on: format == formatText && a.colorOn()}
 	err = writeOutput(a.o.output, a.out, func(w io.Writer) error {
-		return render(w, format, a.version, a.reports, a.o.verbose)
+		return renderColor(w, format, a.version, a.reports, a.o.verbose, p)
 	})
 	if err != nil {
 		return err
