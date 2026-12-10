@@ -217,6 +217,9 @@ func TestOpenSSLMLDSAOnlyServer(t *testing.T) {
 	if res := r.Find("TLS-CERT-CHAIN"); res != nil && !strings.Contains(res.Detail, "ML-DSA") {
 		t.Errorf("the chain should be an ML-DSA chain: %q", res.Detail)
 	}
+	if res := r.Find("TLS-CERT"); res != nil && !strings.Contains(res.Detail, LeafKeyPrefix+"ML-DSA-65, signature ML-DSA-65") {
+		t.Errorf("TLS-CERT should name ML-DSA-65, not 0: %q", res.Detail)
+	}
 	if !strings.Contains(strings.Join(r.Notes, "\n"), "ML-DSA") {
 		t.Errorf("a note should explain why the group results are unknown: %v", r.Notes)
 	}

@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/tls"
@@ -22,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/admiralhr99/pqprobe/internal/certinfo"
 	"github.com/admiralhr99/pqprobe/internal/check"
 	"github.com/admiralhr99/pqprobe/internal/dial"
 	"github.com/admiralhr99/pqprobe/internal/rawtls"
@@ -238,6 +238,10 @@ func certInfo(st *tls.ConnectionState) check.Result {
 // and no TLS 1.3 handshake. The CBOM writer reads it.
 const TLS12OnlyDetail = "server negotiated TLS 1.2 only; hybrid key exchange needs TLS 1.3"
 
+// LeafKeyPrefix starts a TLS-CERT detail when the server presented a leaf
+// certificate. The CBOM writer reads it.
+const LeafKeyPrefix = "leaf key "
+
 // parseServed parses a served chain as raw DER, for when only the raw engine
 // completed a handshake. The leaf must parse, since the checks treat the
 // first certificate as the leaf; a later certificate that does not parse is
@@ -266,26 +270,34 @@ func certInfoCerts(chain []*x509.Certificate) check.Result {
 		res.Detail = "no certificate presented"
 		return res
 	}
+	// The chain comes from a completed handshake (crypto/tls or the raw engine).
+	res.Evidence = check.EvidenceHandshake
 	leaf := chain[0]
 	total := 0
 	for _, c := range chain {
 		total += len(c.Raw)
 	}
-	kt := leaf.PublicKeyAlgorithm.String()
-	rsaUnder3072 := false
-	switch k := leaf.PublicKey.(type) {
-	case *rsa.PublicKey:
-		bits := k.N.BitLen()
-		kt = fmt.Sprintf("RSA-%d", bits)
-		rsaUnder3072 = bits < 3072
-	case *ecdsa.PublicKey:
-		kt = "ECDSA-" + k.Curve.Params().Name
-	case ed25519.PublicKey:
-		kt = "Ed25519"
+	// certinfo names keys and signatures the way TLS-CERT-CHAIN does, including
+	// the ones crypto/x509 names only in part (ML-DSA, without the parameter
+	// set) or not at all (SLH-DSA, Ed448).
+	p := certinfo.Parse(leaf.Raw)
+	kt, sig := p.KeyAlg, p.SigAlg
+	if kt == "" {
+		kt = leaf.PublicKeyAlgorithm.String()
 	}
-	res.Detail = fmt.Sprintf("leaf key %s, signature %s, chain %d certs / %d bytes; PQ certificates are not deployed in browsers yet",
-		kt, leaf.SignatureAlgorithm, len(chain), total)
-	if strings.Contains(kt, "P-256") || kt == "Ed25519" {
+	if sig == "" {
+		sig = leaf.SignatureAlgorithm.String()
+	}
+	rsaUnder3072 := false
+	if k, ok := leaf.PublicKey.(*rsa.PublicKey); ok {
+		rsaUnder3072 = k.N.BitLen() < 3072
+	}
+	res.Detail = fmt.Sprintf(LeafKeyPrefix+"%s, signature %s, chain %d certs / %d bytes",
+		kt, sig, len(chain), total)
+	if p.Tier != certinfo.TierPostQuantum {
+		res.Detail += "; PQ certificates are not deployed in browsers yet"
+	}
+	if strings.Contains(kt, "P-256") || kt == "Ed25519" || kt == "Ed448" {
 		res.Detail += "; 256-bit curve and EdDSA keys are inventory items in the NSA advisory of 2026-12-02 (P-384 or RSA-3072+ are the interim keys it names)"
 		res.Fix = "Request an ECDSA P-384 (or RSA 3072+) certificate; with ACME the key type of the CSR decides, and Let's Encrypt issues both P-256 and P-384 end-entity certificates."
 	} else if rsaUnder3072 {

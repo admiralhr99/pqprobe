@@ -63,8 +63,9 @@ func TestOracleMLDSAHostKey(t *testing.T) {
 		t.Fatalf("verified PQ host key not marked as observed: %+v", hk)
 	}
 	for _, r := range rep.Results {
+		// The CBOM writer finds the verified host-key algorithm after ConfirmedSigPrefix.
 		if r.ID == "SSH-KEX-CONFIRMED" && r.Subject == "mlkem768x25519-sha256" &&
-			(r.Status != check.Pass || r.Evidence != check.EvidenceHandshake || !strings.Contains(r.Detail, keyType)) {
+			(r.Status != check.Pass || r.Evidence != check.EvidenceHandshake || !strings.HasPrefix(r.Detail, ConfirmedSigPrefix+keyType+" ")) {
 			t.Fatalf("%+v", r)
 		}
 	}

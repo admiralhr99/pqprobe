@@ -178,10 +178,8 @@ func Parse(der []byte) Cert {
 	}
 
 	if x.SignatureAlgorithm == x509.UnknownSignatureAlgorithm {
-		if name, ok := pqNames[sigOID(der).String()]; ok {
-			c.SigAlg = name
-		} else if oid := sigOID(der); oid != nil {
-			c.SigAlg = "OID " + oid.String()
+		if oid := sigOID(der); oid != nil {
+			c.SigAlg = sigName(oid)
 		}
 	}
 	switch x.SignatureAlgorithm {
@@ -275,12 +273,19 @@ func fallbackParse(c *Cert, der []byte) {
 	c.NotBefore, c.NotAfter = t.Validity.NotBefore, t.Validity.NotAfter
 	c.SelfSigned = bytes.Equal(t.Subject.FullBytes, t.Issuer.FullBytes)
 	c.rawSubject, c.rawIssuer = string(t.Subject.FullBytes), string(t.Issuer.FullBytes)
-	if name, ok := pqNames[o.Alg.Algorithm.String()]; ok {
-		c.SigAlg = name
-	} else {
-		c.SigAlg = "OID " + o.Alg.Algorithm.String()
-	}
+	c.SigAlg = sigName(o.Alg.Algorithm)
 	c.Tier = classifyOID(c, spkiOID(t.SPKI.FullBytes))
+}
+
+// sigName names a signature algorithm crypto/x509 does not know.
+func sigName(oid asn1.ObjectIdentifier) string {
+	if name, ok := pqNames[oid.String()]; ok {
+		return name
+	}
+	if oid.Equal(oidEd448) {
+		return "Ed448"
+	}
+	return "OID " + oid.String()
 }
 
 // Chain is the analysis of a served chain, leaf first.
