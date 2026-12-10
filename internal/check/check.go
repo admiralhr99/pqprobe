@@ -141,11 +141,39 @@ type Report struct {
 	Auth string `json:"auth,omitempty"`
 	// Mode and Fallback describe how a TLS server treats clients with and
 	// without PQ support (see the Mode* and Fallback* constants).
-	Mode     string   `json:"mode,omitempty"`
-	Fallback string   `json:"fallback,omitempty"`
-	Score    *Score   `json:"score,omitempty"`
-	Results  []Result `json:"results"`
-	Notes    []string `json:"notes,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+	Fallback string `json:"fallback,omitempty"`
+	// TLS holds structured facts of a TLS report: the cipher suite and the
+	// served leaf certificate. Nil for other services.
+	TLS     *TLSFacts `json:"tls,omitempty"`
+	Score   *Score    `json:"score,omitempty"`
+	Results []Result  `json:"results"`
+	Notes   []string  `json:"notes,omitempty"`
+}
+
+// TLSFacts are facts from completed TLS handshakes.
+type TLSFacts struct {
+	// CipherSuite is the IANA name of the cipher suite of the classical
+	// control handshake, or of the TLS 1.2 handshake on a server without TLS
+	// 1.3; CipherSuiteID is its code point ("0x1301").
+	CipherSuite   string `json:"cipher_suite,omitempty"`
+	CipherSuiteID string `json:"cipher_suite_id,omitempty"`
+	Leaf          *Leaf  `json:"leaf,omitempty"`
+}
+
+// Leaf describes the leaf certificate a server presented. Key and signature
+// names follow TLS-CERT-CHAIN (RSA-2048, ECDSA-P-256, ML-DSA-65, SHA256-RSA).
+type Leaf struct {
+	Subject    string `json:"subject"`
+	Issuer     string `json:"issuer"`
+	Serial     string `json:"serial"`             // hex bytes, colon separated
+	NotBefore  string `json:"not_before"`         // RFC 3339, UTC
+	NotAfter   string `json:"not_after"`          // RFC 3339, UTC
+	SHA256     string `json:"sha256"`             // of the DER certificate
+	KeyAlg     string `json:"key_alg"`            // the subject public key
+	KeyBits    int    `json:"key_bits,omitempty"` // RSA modulus or EC field size
+	SigAlg     string `json:"sig_alg"`            // the issuer's signature on it
+	SPKISHA256 string `json:"spki_sha256"`        // of the SubjectPublicKeyInfo
 }
 
 // New returns an empty report with an unknown posture.

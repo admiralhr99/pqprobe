@@ -11,8 +11,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -261,6 +263,55 @@ func parseServed(der [][]byte) []*x509.Certificate {
 		}
 	}
 	return out
+}
+
+// tlsFacts gathers the structured facts of a report: the cipher suite of a
+// completed crypto/tls handshake and the served leaf. It returns nil when
+// there is neither.
+func tlsFacts(st *tls.ConnectionState, leaf *x509.Certificate) *check.TLSFacts {
+	f := &check.TLSFacts{}
+	if st != nil && st.CipherSuite != 0 {
+		f.CipherSuite = tls.CipherSuiteName(st.CipherSuite)
+		f.CipherSuiteID = fmt.Sprintf("0x%04x", st.CipherSuite)
+	}
+	if leaf != nil {
+		f.Leaf = leafFacts(leaf)
+	}
+	if f.CipherSuite == "" && f.Leaf == nil {
+		return nil
+	}
+	return f
+}
+
+// leafFacts describes a leaf certificate, naming algorithms as certinfo does.
+func leafFacts(leaf *x509.Certificate) *check.Leaf {
+	p := certinfo.Parse(leaf.Raw)
+	l := &check.Leaf{
+		// Full distinguished names (RFC 2253 order), not certinfo's short
+		// display names: CycloneDX subjectName and issuerName are DNs.
+		Subject: leaf.Subject.String(), Issuer: leaf.Issuer.String(),
+		NotBefore: leaf.NotBefore.UTC().Format(time.RFC3339), NotAfter: leaf.NotAfter.UTC().Format(time.RFC3339),
+		KeyAlg: p.KeyAlg, SigAlg: p.SigAlg,
+	}
+	if leaf.SerialNumber != nil {
+		b := leaf.SerialNumber.Bytes()
+		parts := make([]string, len(b))
+		for i, x := range b {
+			parts[i] = fmt.Sprintf("%02X", x)
+		}
+		l.Serial = strings.Join(parts, ":")
+	}
+	sum := sha256.Sum256(leaf.Raw)
+	l.SHA256 = hex.EncodeToString(sum[:])
+	spki := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
+	l.SPKISHA256 = hex.EncodeToString(spki[:])
+	switch k := leaf.PublicKey.(type) {
+	case *rsa.PublicKey:
+		l.KeyBits = k.N.BitLen()
+	case *ecdsa.PublicKey:
+		l.KeyBits = k.Curve.Params().BitSize
+	}
+	return l
 }
 
 // certInfoCerts describes the leaf of a served chain.

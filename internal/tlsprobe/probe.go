@@ -3,6 +3,7 @@ package tlsprobe
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"slices"
@@ -508,9 +509,13 @@ func assemble(r *runner, rep *check.Report) {
 		// the server picked its certificate without a name to go on.
 		chain = certinfo.Analyze(der, certinfo.Options{Verify: !r.quick() || o.Score, Roots: o.Roots, DNSName: o.sni()})
 	}
+	var leaf *x509.Certificate
 	if certState != nil {
 		rep.Add(certInfo(certState))
 		rep.Add(chainP256(certState))
+		if len(certState.PeerCertificates) > 0 {
+			leaf = certState.PeerCertificates[0]
+		}
 	} else if certs := parseServed(der); len(certs) > 0 {
 		// Only a raw probe completed (a server that accepts nothing but pure
 		// ML-KEM, or holds only an ML-DSA certificate): its chain is what
@@ -518,7 +523,9 @@ func assemble(r *runner, rep *check.Report) {
 		// read it too.
 		rep.Add(certInfoCerts(certs))
 		rep.Add(chainP256Certs(certs))
+		leaf = certs[0]
 	}
+	rep.TLS = tlsFacts(certState, leaf)
 	for _, res := range chainResults(chain) {
 		rep.Add(res)
 	}
