@@ -69,3 +69,8 @@ func TestStartTLSOracleSMTP(t *testing.T) {
 func TestStartTLSOraclePostgres(t *testing.T) {
 	runStartTLSOracle(t, "PQPROBE_STARTTLS_POSTGRES", starttls.Postgres)
 }
+
+// xrdp answers the X.224 Connection Request with RDP_NEG_RSP selecting TLS.
+func TestStartTLSOracleRDP(t *testing.T) {
+	runStartTLSOracle(t, "PQPROBE_STARTTLS_RDP", starttls.RDP)
+}

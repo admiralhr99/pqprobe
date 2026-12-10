@@ -6,10 +6,19 @@
 // non-root certificate 28, leaf lifetime 12). Every point is traceable in
 // check.Score.Parts. The score rates a configuration; it never changes a
 // posture or an exit code.
+//
+// Two differences, both from what pqprobe can see or rate:
+//   - The P-256 CA rule looks at the CA certificates the server sends. The
+//     site also counts the root its own verifier finds, which is often not
+//     sent.
+//   - A chain whose rated keys are all post-quantum, under a classical root
+//     signature, gets 24 here, like the strongest classical tier. The
+//     published code has no branch for it and gives 2.
 package score
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/admiralhr99/pqprobe/internal/certinfo"
 	"github.com/admiralhr99/pqprobe/internal/check"
@@ -46,6 +55,8 @@ type Facts struct {
 	Legacy     Legacy
 	// Chain is the served certificate chain, nil when none was seen.
 	Chain *certinfo.Chain
+	// Now is the time the dated rules are checked against; zero means now.
+	Now time.Time
 }
 
 // kexPoints rates a negotiated group.
@@ -90,8 +101,32 @@ func protocolPoints(f Facts) (int, string) {
 	return 0, "no TLS 1.3 and no forward-secret TLS 1.2 observed"
 }
 
+// P256CACutoff is the day Apple blocks, and Chrome intends to stop trusting,
+// CA certificates with ECDSA P-256 keys. From then the rubric grades a chain
+// under such a CA F.
+var P256CACutoff = time.Date(2027, time.March, 15, 0, 0, 0, 0, time.UTC)
+
+// p256CA names the first served CA certificate after the leaf that has an
+// ECDSA P-256 key, or returns "". Only served certificates are seen: a root
+// the server does not send cannot be checked.
+func p256CA(c *certinfo.Chain) string {
+	if c == nil {
+		return ""
+	}
+	for i := 1; i < len(c.Certs); i++ {
+		if x := c.Certs[i]; x.IsCA && x.KeyAlg == "ECDSA-P-256" {
+			return x.Subject
+		}
+	}
+	return ""
+}
+
 // chainPoints rates the weakest non-root certificate. valid says whether the
 // chain counts as valid and non-weak, which gates the lifetime line.
+//
+// The order is the published one: an expired, untrusted or weak chain first
+// (4 points when only the cryptography is weak), then a P-256 CA in the
+// served chain (0), then the tier of the weakest link.
 func chainPoints(c *certinfo.Chain) (pts int, detail string, valid bool) {
 	switch {
 	case c == nil || len(c.Certs) == 0:
@@ -112,6 +147,14 @@ func chainPoints(c *certinfo.Chain) (pts int, detail string, valid bool) {
 			detail += " (" + c.TrustErr + ")"
 		}
 	}
+	if c.Weakest == certinfo.TierWeak {
+		// A trusted chain that is in date but uses weak cryptography.
+		return 4, detail, false
+	}
+	if ca := p256CA(c); ca != "" {
+		return 0, detail + "; ECDSA P-256 CA " + ca + " (Apple and Chrome distrust P-256 CA keys from " +
+			P256CACutoff.Format("2006-01-02") + ")", false
+	}
 	switch c.Weakest {
 	case certinfo.TierPostQuantum:
 		if c.ClassicalSigner != "" {
@@ -125,10 +168,8 @@ func chainPoints(c *certinfo.Chain) (pts int, detail string, valid bool) {
 	case certinfo.TierRSA2048:
 		return 18, detail, true
 	case certinfo.TierClassicalEC:
-		return 6, detail, true
-	case certinfo.TierWeak:
-		// The published rubric gives 0 to 4 points here; the low end is used.
-		return 0, detail, false
+		// P-256, Ed25519 or Ed448 without a P-256 CA in the served chain.
+		return 2, detail, true
 	}
 	return 0, detail, false
 }
@@ -139,7 +180,10 @@ func lifetimePoints(c *certinfo.Chain, valid bool) (int, string) {
 	}
 	days := c.Leaf().Days()
 	if !valid {
-		return 0, fmt.Sprintf("%d days; not awarded for an invalid or weak chain", days)
+		return 0, fmt.Sprintf("%d days; not awarded for an invalid, weak or P-256 CA chain", days)
+	}
+	if c.PostQuantum() {
+		return MaxLifetime, fmt.Sprintf("%d days; full marks for a post-quantum chain", days)
 	}
 	switch {
 	case days <= 100:
@@ -150,6 +194,13 @@ func lifetimePoints(c *certinfo.Chain, valid bool) (int, string) {
 		return 4, fmt.Sprintf("%d days", days)
 	}
 	return 0, fmt.Sprintf("%d days", days)
+}
+
+// chainBroken reports a chain the rubric rates before the P-256 CA rule:
+// missing, expired, untrusted or weak.
+func chainBroken(c *certinfo.Chain) bool {
+	return c == nil || len(c.Certs) == 0 || c.Expired || (c.TrustChecked && !c.Trusted) ||
+		c.Weakest == certinfo.TierWeak
 }
 
 // Grade maps a total to a letter.
@@ -192,6 +243,23 @@ func Compute(f Facts) *check.Score {
 	s.Grade = Grade(s.Total)
 	s.Notes = append(s.Notes,
 		"rubric as published for ismywebsitepostquantum, written out again here; it rates a configuration and never changes the posture")
+	if p256CA(f.Chain) != "" {
+		now := f.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		cutoff := P256CACutoff.Format("2006-01-02")
+		switch {
+		case !now.Before(P256CACutoff):
+			s.Grade = "F"
+			s.Notes = append(s.Notes, "graded F: the chain has an ECDSA P-256 CA, which Apple and Chrome distrust from "+cutoff)
+		case !chainBroken(f.Chain):
+			s.Notes = append(s.Notes, "certificate points withheld: the chain has an ECDSA P-256 CA, which Apple and Chrome distrust from "+
+				cutoff+" (graded F from that day)")
+		default:
+			s.Notes = append(s.Notes, "the chain has an ECDSA P-256 CA: graded F from "+cutoff)
+		}
+	}
 	if s.Total < 97 && cp < MaxChain {
 		s.Notes = append(s.Notes, "A+ needs a post-quantum certificate chain, which no public CA issues yet")
 	}

@@ -24,9 +24,10 @@ const (
 	formatJSONL = "jsonl"
 	formatCSV   = "csv"
 	formatHTML  = "html"
+	formatCBOM  = "cbom"
 )
 
-const formatList = "text|json|jsonl|csv|html"
+const formatList = "text|json|jsonl|csv|html|cbom"
 
 // parseFormat validates --format; the empty string means text.
 func parseFormat(s string) (string, error) {
@@ -34,7 +35,7 @@ func parseFormat(s string) (string, error) {
 	switch f {
 	case "":
 		return formatText, nil
-	case formatText, formatJSON, formatJSONL, formatCSV, formatHTML:
+	case formatText, formatJSON, formatJSONL, formatCSV, formatHTML, formatCBOM:
 		return f, nil
 	}
 	return "", fmt.Errorf("unknown --format %q (use %s)", s, strings.ReplaceAll(formatList, "|", ", "))
@@ -130,6 +131,8 @@ func renderColor(w io.Writer, format, version string, reps []*check.Report, verb
 		return writeCSV(w, reps)
 	case formatHTML:
 		return writeHTML(w, version, reps, verbose)
+	case formatCBOM:
+		return writeCBOM(w, version, reps)
 	case formatText, "":
 		writeText(w, reps, verbose, p)
 		return nil

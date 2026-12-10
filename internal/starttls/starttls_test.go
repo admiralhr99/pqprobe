@@ -173,6 +173,25 @@ func TestDialogues(t *testing.T) {
 		s.want("AUTH TLS")
 	}
 	pgRequest := func(s *script) { s.wantBytes([]byte{0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f}) }
+	rdpRequest := func(s *script) {
+		s.wantBytes([]byte{
+			0x03, 0x00, 0x00, 0x13,
+			0x0e, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00,
+			0x01, 0x00, 0x08, 0x00,
+			0x03, 0x00, 0x00, 0x00,
+		})
+	}
+	rdpReply := func(s *script, negType byte, val byte) {
+		_, err := s.c.Write([]byte{
+			0x03, 0x00, 0x00, 0x13,
+			0x0e, 0xd0, 0x00, 0x00, 0x12, 0x34, 0x00,
+			negType, 0x00, 0x08, 0x00,
+			val, 0x00, 0x00, 0x00,
+		})
+		if err != nil {
+			s.t.Errorf("server write: %v", err)
+		}
+	}
 
 	cases := []struct {
 		name       string
@@ -364,6 +383,55 @@ func TestDialogues(t *testing.T) {
 		{name: "postgres injected bytes after S", proto: Postgres, msg: "after its reply", server: func(s *script) {
 			pgRequest(s)
 			s.say("SXYZ")
+			s.drain()
+		}},
+		{name: "rdp PROTOCOL_SSL", proto: RDP, ok: true, server: func(s *script) {
+			rdpRequest(s)
+			rdpReply(s, 0x02, 0x01)
+			s.serveTLS()
+		}},
+		{name: "rdp PROTOCOL_HYBRID", proto: RDP, ok: true, server: func(s *script) {
+			rdpRequest(s)
+			rdpReply(s, 0x02, 0x02)
+			s.serveTLS()
+		}},
+		{name: "rdp Standard RDP Security", proto: RDP, notOffered: true, msg: "PROTOCOL_RDP", server: func(s *script) {
+			rdpRequest(s)
+			rdpReply(s, 0x02, 0x00)
+			s.drain()
+		}},
+		{name: "rdp legacy 11-byte confirm", proto: RDP, notOffered: true, msg: "Standard RDP Security", server: func(s *script) {
+			rdpRequest(s)
+			_, _ = s.c.Write([]byte{0x03, 0x00, 0x00, 0x0b, 0x06, 0xd0, 0x00, 0x00, 0x12, 0x34, 0x00})
+			s.drain()
+		}},
+		{name: "rdp SSL_NOT_ALLOWED_BY_SERVER", proto: RDP, notOffered: true, msg: "SSL_NOT_ALLOWED_BY_SERVER", server: func(s *script) {
+			rdpRequest(s)
+			rdpReply(s, 0x03, 0x02)
+			s.drain()
+		}},
+		{name: "rdp SSL_CERT_NOT_ON_SERVER", proto: RDP, notOffered: true, msg: "SSL_CERT_NOT_ON_SERVER", server: func(s *script) {
+			rdpRequest(s)
+			rdpReply(s, 0x03, 0x03)
+			s.drain()
+		}},
+		{name: "rdp HYBRID_REQUIRED_BY_SERVER", proto: RDP, msg: "0x00000005", server: func(s *script) {
+			rdpRequest(s)
+			rdpReply(s, 0x03, 0x05)
+			s.drain()
+		}},
+		// INCONSISTENT_FLAGS objects to the request; it says nothing about TLS
+		// being absent, so it is not a refusal (no false classical posture).
+		{name: "rdp INCONSISTENT_FLAGS is not a refusal", proto: RDP, msg: "0x00000004", server: func(s *script) {
+			rdpRequest(s)
+			rdpReply(s, 0x03, 0x04)
+			s.drain()
+		}},
+		{name: "rdp injected bytes after confirm", proto: RDP, msg: "after its reply", server: func(s *script) {
+			rdpRequest(s)
+			// One write, like the other injection cases: the bytes must be on
+			// the wire with the confirm, or the client may finish first.
+			s.say("\x03\x00\x00\x13\x0e\xd0\x00\x00\x12\x34\x00\x02\x00\x08\x00\x01\x00\x00\x00EXTRA")
 			s.drain()
 		}},
 	}
@@ -651,7 +719,7 @@ func TestUpgradedConnectionOutlivesTheContext(t *testing.T) {
 func TestParseAndPorts(t *testing.T) {
 	for in, want := range map[string]Protocol{
 		"smtp": SMTP, "SMTP": SMTP, " imap ": IMAP, "pop3": POP3, "ftp": FTP,
-		"postgres": Postgres, "PostgreSQL": Postgres,
+		"postgres": Postgres, "PostgreSQL": Postgres, "rdp": RDP, "RDP": RDP,
 	} {
 		got, err := Parse(in)
 		if err != nil || got != want {
@@ -666,7 +734,7 @@ func TestParseAndPorts(t *testing.T) {
 			t.Errorf("Parse(%q) leaked a control character: %q", bad, err)
 		}
 	}
-	ports := map[Protocol]int{SMTP: 25, IMAP: 143, POP3: 110, FTP: 21, Postgres: 5432}
+	ports := map[Protocol]int{SMTP: 25, IMAP: 143, POP3: 110, FTP: 21, Postgres: 5432, RDP: 3389}
 	for p, port := range ports {
 		if p.DefaultPort() != port {
 			t.Errorf("%s default port %d, want %d", p, p.DefaultPort(), port)

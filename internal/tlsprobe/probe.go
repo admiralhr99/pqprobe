@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -320,6 +321,7 @@ func assemble(r *runner, rep *check.Report) {
 
 	anyPass, anyUnknown, cnsa := false, false, false
 	var pqGroup uint16
+	var accepted []string
 	for i, g := range groups {
 		oc := kex[i]
 		res := check.Result{ID: g.id, Title: g.name + " hybrid group", Raw: errText(oc.err)}
@@ -327,6 +329,7 @@ func assemble(r *runner, rep *check.Report) {
 		case oc.state != nil && oc.state.CurveID == g.curve:
 			res.Status, res.Detail, res.Evidence = check.Pass, "accepted", check.EvidenceHandshake
 			anyPass = true
+			accepted = append(accepted, g.name)
 			if pqGroup == 0 {
 				pqGroup = uint16(g.curve)
 			}
@@ -362,6 +365,13 @@ func assemble(r *runner, rep *check.Report) {
 		}
 		rep.Add(res)
 	}
+	if len(accepted) > 0 && !slices.Contains(accepted, "X25519MLKEM768") {
+		// The stack already does hybrids, so "upgrade the TLS stack" is wrong advice.
+		if res := rep.Find("TLS-KEX-X25519MLKEM768"); res != nil && res.Status == check.Fail {
+			res.Fix = "Enable X25519MLKEM768 next to " + strings.Join(accepted, ", ") +
+				": browsers and Go and OpenSSL clients offer only that hybrid by default. On Windows (Schannel) the group list is system-wide: see Get-TlsEccCurve and Enable-TlsEccCurve."
+		}
+	}
 
 	if okState != nil {
 		nsa := nsaAlignment(cnsa, anyPass)
@@ -383,7 +393,7 @@ func assemble(r *runner, rep *check.Report) {
 		rep.Add(res)
 	}
 
-	negRes, negHybrid := negotiated(neg, anyPass)
+	negRes, negHybrid := negotiated(neg, accepted)
 	if tls12Only && neg.state == nil {
 		negRes.Status, negRes.Evidence = check.Info, check.EvidenceServerHello
 		negRes.Detail = "no TLS 1.3 handshake: the server's highest version is " + oldName

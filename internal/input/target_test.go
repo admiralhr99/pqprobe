@@ -26,6 +26,7 @@ func TestParseTarget(t *testing.T) {
 		"mail.example.com:110": {Host: "mail.example.com", Port: 110, Service: "pop3"},
 		"ftp.example.com:21":   {Host: "ftp.example.com", Port: 21, Service: "ftp"},
 		"db.example.com:5432":  {Host: "db.example.com", Port: 5432, Service: "postgres"},
+		"win.example.com:3389": {Host: "win.example.com", Port: 3389, Service: "rdp"},
 		"[2001:db8::1]:25":     {Host: "2001:db8::1", Port: 25, Service: "smtp"},
 		// implicit-TLS ports stay TLS
 		"mail.example.com:465": {Host: "mail.example.com", Port: 465, Service: "tls"},
@@ -62,6 +63,7 @@ func TestParseTarget(t *testing.T) {
 		"pop3://mx.example.com":                 {Host: "mx.example.com", Port: 110, Service: "pop3"},
 		"ftp://ftp.example.com":                 {Host: "ftp.example.com", Port: 21, Service: "ftp"},
 		"postgresql://db.example.com/app":       {Host: "db.example.com", Port: 5432, Service: "postgres"},
+		"rdp://win.example.com":                 {Host: "win.example.com", Port: 3389, Service: "rdp"},
 		"https://[2001:db8::1]:8443/x":          {Host: "2001:db8::1", Port: 8443, Service: "tls"},
 	}
 	for in, want := range good {
