@@ -25,8 +25,14 @@ func method(t *testing.T, name string) kexMethod {
 }
 
 func TestConfirmHybridMethods(t *testing.T) {
-	// server value sizes: ML-KEM ciphertext plus the classical public value
-	want := map[string]int{"mlkem768x25519-sha256": 1088 + 32, "mlkem768nistp256-sha256": 1088 + 65, "mlkem1024nistp384-sha384": 1568 + 97}
+	// server value sizes: PQ ciphertext plus the classical public value
+	want := map[string]int{
+		"mlkem768x25519-sha256":              1088 + 32,
+		"mlkem768nistp256-sha256":            1088 + 65,
+		"mlkem1024nistp384-sha384":           1568 + 97,
+		"sntrup761x25519-sha512":             1039 + 32,
+		"sntrup761x25519-sha512@openssh.com": 1039 + 32,
+	}
 	for _, m := range hybridMethods {
 		t.Run(m.name, func(t *testing.T) {
 			srv := &testSSH{kex: []string{m.name}, hostKeys: []*testHostKey{newEd25519HostKey(t)}}
@@ -233,36 +239,58 @@ func confirmedBySubject(rep *check.Report) map[string]check.Result {
 func TestProbeConfirmsEveryAdvertisedHybrid(t *testing.T) {
 	srv := &testSSH{
 		kex: []string{"mlkem768x25519-sha256", "mlkem768nistp256-sha256", "mlkem1024nistp384-sha384",
-			"sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "kex-strict-s-v00@openssh.com"},
+			"sntrup761x25519-sha512@openssh.com", "kyber768-experimental@example.com", "curve25519-sha256", "kex-strict-s-v00@openssh.com"},
 		hostKeys: []*testHostKey{newEd25519HostKey(t)},
 	}
 	rep := Probe(context.Background(), tOpts(startTestSSH(t, srv)))
 	got := confirmedBySubject(rep)
-	for _, name := range []string{"mlkem768x25519-sha256", "mlkem768nistp256-sha256", "mlkem1024nistp384-sha384"} {
+	runnable := []string{"mlkem768x25519-sha256", "mlkem768nistp256-sha256", "mlkem1024nistp384-sha384", "sntrup761x25519-sha512@openssh.com"}
+	for _, name := range runnable {
 		r, ok := got[name]
 		if !ok || r.Status != check.Pass || r.Evidence != check.EvidenceHandshake {
 			t.Fatalf("%s: %+v", name, r)
 		}
 	}
-	sn := got["sntrup761x25519-sha512@openssh.com"]
-	if sn.Status != check.Info || sn.Evidence != check.EvidenceAdvertised || !strings.Contains(sn.Detail, "advertised only") {
-		t.Fatalf("sntrup: %+v", sn)
+	un := got["kyber768-experimental@example.com"]
+	if un.Status != check.Info || un.Evidence != check.EvidenceAdvertised || !strings.Contains(un.Detail, "advertised only") {
+		t.Fatalf("unrunnable: %+v", un)
 	}
-	if len(got) != 4 {
+	if len(got) != 5 {
 		t.Fatalf("want one result per advertised PQ method, got %d", len(got))
 	}
 	if rep.Posture != check.PosturePQ || rep.Mode != check.ModeHybridPreferred {
 		t.Fatalf("posture %s mode %s", rep.Posture, rep.Mode)
 	}
 	// Fetch plus one exchange per runnable method: no control exchange when nothing was refused
-	if srv.connections() != 4 {
+	if srv.connections() != 5 {
 		t.Fatalf("connections %d", srv.connections())
 	}
 	// each probe connection offered exactly the method under test
-	for _, name := range []string{"mlkem768x25519-sha256", "mlkem768nistp256-sha256", "mlkem1024nistp384-sha384"} {
+	for _, name := range runnable {
 		if srv.offered(name) != 1 {
 			t.Fatalf("%s offered %d times", name, srv.offered(name))
 		}
+	}
+}
+
+// OpenSSH 9.9+ lists sntrup761x25519-sha512 and its @openssh.com name side by
+// side: one exchange answers for both, under the standard name.
+func TestProbeSNTRUPAliasRunsOnce(t *testing.T) {
+	srv := &testSSH{
+		kex:      []string{"mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256"},
+		hostKeys: []*testHostKey{newEd25519HostKey(t)},
+	}
+	rep := Probe(context.Background(), tOpts(startTestSSH(t, srv)))
+	got := confirmedBySubject(rep)
+	if len(got) != 2 {
+		t.Fatalf("want results for mlkem768x25519-sha256 and sntrup761x25519-sha512 only, got %v", got)
+	}
+	r := got["sntrup761x25519-sha512"]
+	if r.Status != check.Pass || r.Evidence != check.EvidenceHandshake || !strings.Contains(r.Detail, "@openssh.com, the same method") {
+		t.Fatalf("sntrup761: %+v", r)
+	}
+	if srv.offered("sntrup761x25519-sha512@openssh.com") != 0 || srv.connections() != 3 {
+		t.Fatalf("alias offered %d times, %d connections", srv.offered("sntrup761x25519-sha512@openssh.com"), srv.connections())
 	}
 }
 

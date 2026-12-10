@@ -179,8 +179,14 @@ func TestOracleHybridMethodsAndHostKeys(t *testing.T) {
 		"ed25519": "ssh-ed25519", "ecdsa-p256": "ecdsa-sha2-nistp256", "ecdsa-p384": "ecdsa-sha2-nistp384",
 		"rsa-3072": "rsa-sha2-512", // sshd lists rsa-sha2-512 first and pqprobe offers it first
 	}
-	// server value sizes from FIPS 203 plus the classical public value
-	wantLen := map[string]int{"mlkem768x25519-sha256": 1120, "mlkem768nistp256-sha256": 1153, "mlkem1024nistp384-sha384": 1665}
+	// server value sizes: PQ ciphertext plus the classical public value
+	wantLen := map[string]int{
+		"mlkem768x25519-sha256":              1120,
+		"mlkem768nistp256-sha256":            1153,
+		"mlkem1024nistp384-sha384":           1665,
+		"sntrup761x25519-sha512":             1071,
+		"sntrup761x25519-sha512@openssh.com": 1071,
+	}
 	for _, m := range hybridMethods {
 		for _, kt := range []string{"ed25519", "ecdsa-p256", "ecdsa-p384", "rsa-3072"} {
 			t.Run(m.name+"/"+kt, func(t *testing.T) {
@@ -245,13 +251,10 @@ func TestOracleProbe(t *testing.T) {
 	}
 	rep := Probe(context.Background(), oracleOpts(port))
 	got := confirmedBySubject(rep)
-	for _, name := range []string{"mlkem768x25519-sha256", "mlkem768nistp256-sha256"} {
+	for _, name := range []string{"mlkem768x25519-sha256", "mlkem768nistp256-sha256", "sntrup761x25519-sha512"} {
 		if r := got[name]; r.Status != check.Pass || r.Evidence != check.EvidenceHandshake {
 			t.Fatalf("%s: %+v", name, r)
 		}
-	}
-	if r := got["sntrup761x25519-sha512"]; r.Status != check.Info || r.Evidence != check.EvidenceAdvertised {
-		t.Fatalf("sntrup: %+v", r)
 	}
 	if rep.Posture != check.PosturePQ || rep.Mode != check.ModeHybridPreferred {
 		t.Fatalf("posture %s mode %s", rep.Posture, rep.Mode)

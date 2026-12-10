@@ -62,7 +62,7 @@ pqprobe explain TLS-MODE                        # what a result means and how to
 
 | Command | Checks | Needs |
 |---|---|---|
-| `pqprobe tls <host[:port]>...` | TLS 1.3 hybrid groups (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) and pure ML-KEM groups (`MLKEM768`; thorough adds `MLKEM1024` and `MLKEM512`), the obsolete `X25519Kyber768Draft00` (thorough), what a default client negotiates, the server's **mode** (hybrid-preferred, hybrid-required, ...), group preference, HelloRetryRequest upgrade, TLS 1.0-1.2 acceptance, **static RSA key exchange**, ML-DSA authentication, large-ClientHello middlebox detection, certificate chain tiers and lifetime. `--starttls smtp\|imap\|pop3\|ftp\|postgres` upgrades in-band first | network |
+| `pqprobe tls <host[:port]>...` | TLS 1.3 hybrid groups (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) and pure ML-KEM groups (`MLKEM768`; thorough adds `MLKEM1024` and `MLKEM512`), the obsolete `X25519Kyber768Draft00` (thorough), what a default client negotiates, the server's **mode** (hybrid-preferred, hybrid-required, ...), group preference, HelloRetryRequest upgrade, TLS 1.0-1.2 acceptance, **static RSA key exchange**, ML-DSA authentication, large-ClientHello middlebox detection, certificate chain tiers and lifetime, and (thorough) hybrid key exchange over QUIC/HTTP3. `--starttls smtp\|imap\|pop3\|ftp\|postgres` upgrades in-band first | network |
 | `pqprobe ssh <host[:port]>...` | PQ hybrids in the server's KEXINIT, a **confirming exchange** per hybrid (proves it works when the host-key signature can be verified, not only that it is listed), the received host key against `known_hosts`, what stock OpenSSH generations negotiate, PQ host-key names, strict KEX | network |
 | `pqprobe scan [target]... [-i FILE] [--nmap FILE]` | A mixed list of TLS, STARTTLS and SSH targets from arguments, a target file (optional SNI column) or the XML of `nmap -oX` | network |
 | `pqprobe wireguard conf <file>...` | `wg-quick` configs: PSK present / valid / non-zero / not reused / not equal to a key / no obvious pattern, Rosenpass hooks, file permissions. **Never prints key material** | file |
@@ -121,12 +121,13 @@ pqprobe --require hybrid --format html -o report.html scan -i targets.txt
 - `MLKEM512` and `X25519Kyber768Draft00` are probe-only: the evidence is a ServerHello with a share of the right size, not a completed handshake (see [Groups](docs/tls.md#groups)). The draft's share layout follows its draft text and was accepted by two live Cloudflare hosts; no other implementation was tested.
 - The SSL 3.0 hello carries no SNI, so on a server with several virtual hosts the answer may come from the default one.
 - The ML-DSA probe follows `draft-ietf-tls-mldsa` code points, which may change before the RFC: a server built against another draft would refuse it. Tested against OpenSSL 4.1.0 only (handshake, and the ML-DSA-65 CertificateVerify signature with Go 1.27's `crypto/mldsa`).
-- SSH: KEXINIT lists what the server **offers**, not what a given client negotiates. `mlkem1024nistp384-sha384` is unverified against a real server; `sntrup761x25519` is advertised-only; certificates and SHA-1 `ssh-rsa` host keys are not verified (the result is `pass` with evidence `server_key_share`). A KEX name containing `mlkem`, `sntrup`, `kyber` or `ntruprime` is recognized as PQ by its name; only the three ML-KEM hybrids in [docs/ssh.md](docs/ssh.md) are exchange-tested.
+- SSH: KEXINIT lists what the server **offers**, not what a given client negotiates. `mlkem1024nistp384-sha384` is unverified against a real server; certificates and SHA-1 `ssh-rsa` host keys are not verified (the result is `pass` with evidence `server_key_share`). A KEX name containing `mlkem`, `sntrup`, `kyber` or `ntruprime` is recognized as PQ by its name; only the ML-KEM hybrids and `sntrup761x25519-sha512` in [docs/ssh.md](docs/ssh.md) are exchange-tested.
+- QUIC: `TLS-QUIC-PQ` stops at the server's Initial ServerHello (evidence `server_key_share` or `hello_retry_request`, not a verified Finished), probes the target's own port number over UDP, QUIC v1 only, and is not run through a proxy.
 - STARTTLS: checked against a few public SMTP, IMAP, POP3, FTP and PostgreSQL servers ([docs/tls.md](docs/tls.md#starttls)); a PostgreSQL server that accepts the SSLRequest only against local fake servers.
 - `wireguard live` needs root. Rotation is covered by tests and the lab ([docs/wireguard.md](docs/wireguard.md)); the NetBird status check has not met a live NetBird node.
 - The Tailscale check reads the `Protocol` label that Tailscale's 1.106.4 changelog names; it has not been checked against a live node, and Headscale is not checked.
 - Nothing here validates the *strength* of an implementation, only the negotiated algorithms.
-- Not a cryptographic inventory: no QUIC/HTTP3 or DTLS probes (both run their own TLS 1.3 handshakes), no firmware or hardware roots of trust, no crypto inside applications, containers or binaries, no Certificate Transparency.
+- Not a cryptographic inventory: no DTLS probe and only a first-flight QUIC probe (both run their own TLS 1.3 handshakes), no firmware or hardware roots of trust, no crypto inside applications, containers or binaries, no Certificate Transparency.
 - TLS 1.2 has no standardized hybrid key exchange (RFC 10024 defines the hybrids for TLS 1.3), so a server whose highest version is TLS 1.2 or older is classical whatever its cipher suites (shown by a completed TLS 1.2 handshake or a ServerHello naming the older version).
 - The large-ClientHello probe pads one classical hello; it does not test a ClientHello split across several TLS records or TCP segments.
 - `known_hosts` matching follows ssh's rules for the file but not `CheckHostIP`, `GlobalKnownHostsFile` or host certificates.
@@ -134,11 +135,10 @@ pqprobe --require hybrid --format html -o report.html scan -i targets.txt
 ## Roadmap
 
 - CycloneDX CBOM export (schema not validated yet, so not shipped)
-- QUIC (HTTP/3) and DTLS 1.3 hybrid key-exchange probes
+- QUIC: complete the handshake (Handshake keys, verified Finished) instead of stopping at the ServerHello; a DTLS 1.3 hybrid key-exchange probe
 - Merkle Tree Certificate detection once servers deploy them (Let's Encrypt's stated goal is general availability in early February 2027, per its 2026-12-03 post; a goal, not a commitment)
 - Subdomain discovery (CT logs)
 - Headscale and Tailscale PQ verification against live nodes
-- Exchange-testing `sntrup761x25519-sha512` (needs a pure-Go implementation of it)
 - Checking `mlkem1024nistp384-sha384` against a real server (the OpenSSH builds tested here lack it)
 - A ClientHello split across several TLS records, for middleboxes that reassemble only one
 

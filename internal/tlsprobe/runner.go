@@ -122,13 +122,14 @@ func legacyRun(ctx context.Context, o Options, version uint16) legacyOutcome {
 
 // runner starts probes concurrently and keeps their outcomes by name.
 type runner struct {
-	ctx context.Context
-	o   Options
-	wg  sync.WaitGroup
-	mu  sync.Mutex
-	gos map[string]outcome
-	raw map[string]rawOutcome
-	old map[string]legacyOutcome
+	ctx  context.Context
+	o    Options
+	wg   sync.WaitGroup
+	mu   sync.Mutex
+	gos  map[string]outcome
+	raw  map[string]rawOutcome
+	old  map[string]legacyOutcome
+	quic *quicOutcome
 }
 
 func newRunner(ctx context.Context, o Options) *runner {
@@ -176,6 +177,73 @@ func (r *runner) legacyHS(name string, version uint16) {
 		r.old[name] = res
 		r.mu.Unlock()
 	})
+}
+
+type quicOutcome struct {
+	hybrid  *rawtls.QUICOutcome
+	hyErr   error
+	hyTries int // attempts with the hybrid hello
+	classic *rawtls.QUICOutcome
+	clErr   error
+}
+
+// quicDecisive reports an answer that says something about the server: a
+// ServerHello, a HelloRetryRequest, Version Negotiation or a TLS alert.
+// Silence, and a transport-level CONNECTION_CLOSE (a NAT that changed the
+// client's port between two datagrams draws one), are tried again.
+func quicDecisive(q *rawtls.QUICOutcome) bool {
+	return q != nil && (q.Group != 0 || q.HRR || q.VersionNeg || q.HasAlert)
+}
+
+// quicRun sends the multi-datagram hybrid hello, up to 1+Retries times while
+// the answers are not decisive, and then, only when none was, one
+// single-datagram X25519 hello. A server that answers the small hello but
+// never the large one is the controlled comparison; one lost datagram on a
+// lossy path cannot produce it on its own.
+func quicRun(ctx context.Context, o Options) quicOutcome {
+	release, err := o.acquire(ctx)
+	if err != nil {
+		return quicOutcome{hyErr: err}
+	}
+	defer release()
+	timeout := min(o.Timeout, 3*time.Second)
+	try := func(groups []uint16) (*rawtls.QUICOutcome, error) {
+		actx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return rawtls.ProbeQUIC(actx, o.addr(), o.sni(), groups, groups)
+	}
+	var res quicOutcome
+	hybrid := []uint16{rawtls.GroupX25519MLKEM768, rawtls.GroupX25519}
+	for res.hyTries <= o.Retries && ctx.Err() == nil {
+		res.hyTries++
+		res.hybrid, res.hyErr = try(hybrid)
+		if quicDecisive(res.hybrid) {
+			return res
+		}
+	}
+	if ctx.Err() == nil {
+		res.classic, res.clErr = try([]uint16{rawtls.GroupX25519})
+	}
+	return res
+}
+
+// quicHS probes QUIC v1 (HTTP/3) over UDP for post-quantum hybrid key exchange.
+func (r *runner) quicHS() {
+	r.spawn(func() {
+		res := quicRun(r.ctx, r.o)
+		r.mu.Lock()
+		r.quic = &res
+		r.mu.Unlock()
+	})
+}
+
+func (r *runner) quicOut() (quicOutcome, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.quic != nil {
+		return *r.quic, true
+	}
+	return quicOutcome{}, false
 }
 
 // goOut returns the outcome of a probe, or a skipped one when it was not run.

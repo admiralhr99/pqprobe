@@ -139,6 +139,16 @@ func (o Options) sni() string {
 	return strings.TrimSuffix(name, ".")
 }
 
+// directUDP reports whether Dialer is a direct *net.Dialer (not a SOCKS5 proxy
+// or STARTTLS wrapper), so UDP/QUIC probes will not bypass a configured proxy.
+func (o Options) directUDP() bool {
+	if o.StartTLS != "" {
+		return false
+	}
+	_, ok := o.Dialer.(*net.Dialer)
+	return ok
+}
+
 // acquire takes a slot of the per-target semaphore; the returned func gives it
 // back. Without a semaphore (Control, tests) it never blocks.
 func (o Options) acquire(ctx context.Context) (func(), error) {

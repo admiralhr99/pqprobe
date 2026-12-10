@@ -90,6 +90,51 @@ jobs:
           fi
           grep -cE '^--- PASS' oracle.log
 
+  # STARTTLS interoperability: real Postfix (SMTP) and PostgreSQL daemons with
+  # TLS enabled on loopback, probed end-to-end with tlsprobe.
+  starttls-interop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+      - name: install and configure Postfix and PostgreSQL
+        run: |
+          # Preseed postfix so the unattended install leaves a running local MTA.
+          echo 'postfix postfix/main_mailer_type select Local only' | sudo debconf-set-selections
+          echo 'postfix postfix/mailname string localhost' | sudo debconf-set-selections
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postfix postgresql ssl-cert
+          sudo postconf -e 'inet_interfaces = loopback-only'
+          sudo postconf -e 'smtpd_tls_security_level = may'
+          sudo postconf -e 'smtpd_tls_cert_file = /etc/ssl/certs/ssl-cert-snakeoil.pem'
+          sudo postconf -e 'smtpd_tls_key_file = /etc/ssl/private/ssl-cert-snakeoil.key'
+          sudo systemctl restart postfix
+          sudo systemctl start postgresql
+          for port in 25 5432; do
+            for _ in $(seq 1 30); do
+              if (echo >/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
+                break
+              fi
+              sleep 0.2
+            done
+          done
+      - name: STARTTLS oracle tests
+        env:
+          PQPROBE_STARTTLS_SMTP: 127.0.0.1:25
+          PQPROBE_STARTTLS_POSTGRES: 127.0.0.1:5432
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run 'TestStartTLSOracle' ./internal/tlsprobe/... | tee starttls-oracle.log
+          if grep -E '^--- SKIP' starttls-oracle.log; then
+            echo "a top-level STARTTLS oracle test was skipped" >&2
+            exit 1
+          fi
+          grep -cE '^--- PASS' starttls-oracle.log
+
   lint:
     runs-on: ubuntu-latest
     steps:

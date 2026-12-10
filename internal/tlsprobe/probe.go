@@ -139,6 +139,9 @@ func (r *runner) phase2() {
 			r.rawHS(rawMLDSA, rawtls.Hello{Groups: x25519, Shares: x25519, SigAlgs: rawtls.MLDSASigAlgs}, verify)
 			r.rawHS(rawCertComp, rawtls.Hello{Groups: x25519, Shares: x25519, CompressCertAlgs: []uint16{rawtls.CertCompBrotli, rawtls.CertCompZstd, rawtls.CertCompZlib}}, verify)
 			r.legacyHS("ssl3", rawtls.VersionSSL30)
+			if r.o.directUDP() {
+				r.quicHS()
+			}
 		}
 	}
 	// An alert to the X25519-only control may only mean the server lacks X25519;
@@ -164,14 +167,19 @@ func (r *runner) firstHybrid() (uint16, bool) {
 	return 0, false
 }
 
-// largeCHSuspected is true when the small classical control completed while a
-// hybrid probe failed without any answer: the symptom of a device that drops
-// large ClientHello messages.
+// largeCHSuspected is true when the small classical control completed while an
+// ML-KEM-768 hybrid probe failed without any answer: the symptom of a device
+// that drops large ClientHello messages. SecP384r1MLKEM1024 is excluded because
+// its ~2 KB ClientHello is larger than padTarget (1900 bytes), so a pass on the
+// padded hello says nothing about it.
 func (r *runner) largeCHSuspected() bool {
 	if _, ok := r.smallBaseline(); !ok {
 		return false
 	}
 	for _, g := range Hybrids {
+		if g.curve == tls.SecP384r1MLKEM1024 {
+			continue
+		}
 		if oc, ran := r.goOut(kexKey(g)); ran && oc.err != nil && !tlsSpoke(oc.err) && transient(oc.err) {
 			return true
 		}
@@ -438,6 +446,11 @@ func assemble(r *runner, rep *check.Report) {
 	}
 	if ro, ran := r.rawOut(rawCertComp); ran {
 		rep.Add(certCompResult(ro, tls13Seen, tls12Only))
+	}
+	if qo, ran := r.quicOut(); ran {
+		rep.Add(quicResult(qo))
+	} else if r.thorough() && o.StartTLS == "" && !o.directUDP() {
+		rep.Note("QUIC (HTTP/3) probe not run: connections go through a proxy, and UDP would bypass it")
 	}
 	if ro, ran := r.rawOut(rawKyber); ran {
 		rep.Add(kyberDraftResult(ro, attrib, tls12Only))

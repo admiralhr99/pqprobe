@@ -425,3 +425,66 @@ func certCompResult(ro rawOutcome, tls13Seen, tls12Only bool) check.Result {
 	}
 	return res
 }
+
+// quicResult reports whether the target speaks QUIC v1 (HTTP/3) on UDP and
+// accepts X25519MLKEM768 over it.
+func quicResult(qo quicOutcome) check.Result {
+	res := check.Result{ID: "TLS-QUIC-PQ", Title: "QUIC v1 (HTTP/3) post-quantum key exchange"}
+	hy := qo.hybrid
+	retryNote := ""
+	if hy != nil && hy.Retried {
+		retryNote = " (after QUIC Retry)"
+	}
+	switch {
+	case hy != nil && hy.Answered && hy.HRR && hy.HRRGroup == rawtls.GroupX25519MLKEM768:
+		res.Status, res.Evidence = check.Pass, check.EvidenceHRR
+		res.Detail = "QUIC v1 (HTTP/3) server requested X25519MLKEM768 via HelloRetryRequest" + retryNote
+	case hy != nil && hy.Answered && hy.HRR:
+		res.Status, res.Evidence = check.Info, check.EvidenceHRR
+		res.Detail = fmt.Sprintf("QUIC v1 (HTTP/3) is active, but the server asked for %s in a HelloRetryRequest instead of taking X25519MLKEM768%s",
+			rawtls.GroupName(hy.HRRGroup), retryNote)
+		res.Fix = "Enable X25519MLKEM768 on the QUIC/HTTP3 listener (nginx/OpenSSL 3.5+, Caddy, Cloudflare, or BoringSSL/quiche)."
+	case hy != nil && hy.Answered && hy.Version == 0x0304 && hy.Group == rawtls.GroupX25519MLKEM768 && hy.ShareLen == 1120:
+		res.Status, res.Evidence = check.Pass, check.EvidenceKeyShare
+		res.Detail = fmt.Sprintf("QUIC v1 (HTTP/3) accepted X25519MLKEM768 (%d-byte server key share)%s", hy.ShareLen, retryNote)
+	case hy != nil && hy.Answered && hy.Version == 0x0304 && hy.Group == rawtls.GroupX25519MLKEM768:
+		res.Status, res.Evidence = check.Warn, check.EvidenceKeyShare
+		res.Detail = fmt.Sprintf("QUIC v1 (HTTP/3) selected X25519MLKEM768 but sent an unexpected %d-byte key share (want 1120)%s", hy.ShareLen, retryNote)
+	case hy != nil && hy.Answered && hy.Version == 0x0304 && hy.Group != 0:
+		res.Status, res.Evidence = check.Info, check.EvidenceKeyShare
+		res.Detail = fmt.Sprintf("QUIC v1 (HTTP/3) is active, but selected %s instead of X25519MLKEM768%s", rawtls.GroupName(hy.Group), retryNote)
+		res.Fix = "Enable X25519MLKEM768 on the QUIC/HTTP3 listener (nginx/OpenSSL 3.5+, Caddy, Cloudflare, or BoringSSL/quiche)."
+	case hy != nil && hy.VersionNeg:
+		res.Status, res.Evidence = check.Info, check.EvidenceServerHello
+		res.Detail = "UDP listener answered with QUIC Version Negotiation (QUIC v1 not accepted)"
+	case hy != nil && hy.HasAlert:
+		res.Status, res.Evidence = check.Info, check.EvidenceAlert
+		res.Detail = fmt.Sprintf("QUIC v1 server closed the handshake with TLS alert %d%s", hy.Alert, retryNote)
+		res.Raw = hy.CloseReason
+	case quicDecisive(qo.classic) && qo.classic.Group != 0:
+		res.Status, res.Evidence = check.Warn, check.EvidenceComparison
+		lost := "got no answer"
+		if hy != nil && hy.HasClose {
+			lost = fmt.Sprintf("was closed with transport error 0x%x (%s)", hy.CloseCode, hy.CloseReason)
+		}
+		tries := fmt.Sprintf("%d attempts", qo.hyTries)
+		if qo.hyTries == 1 {
+			tries = "1 attempt"
+		}
+		res.Detail = fmt.Sprintf("QUIC v1 (HTTP/3) answered a single-datagram X25519 ClientHello, but the multi-datagram X25519MLKEM768 ClientHello %s in %s: "+
+			"something on the path mishandles QUIC Initials that span datagrams (a firewall dropping them, or a NAT giving each datagram another source port)",
+			lost, tries)
+		res.Fix = "Find the device on the path that drops or re-maps multi-datagram QUIC Initials (browsers send ML-KEM ClientHellos this way) and update or reconfigure it."
+		res.Raw = errText(qo.hyErr)
+	case hy != nil && hy.HasClose:
+		res.Status = check.Unknown
+		res.Detail = fmt.Sprintf("QUIC v1 server closed the connection with transport error 0x%x before its ServerHello (%s)%s: no verdict on the key exchange",
+			hy.CloseCode, hy.CloseReason, retryNote)
+		res.Raw = hy.CloseReason
+	default:
+		res.Status = check.Info
+		res.Detail = "no QUIC v1 (HTTP/3) answer on this UDP port (server may not serve HTTP/3 or UDP is filtered)"
+		res.Raw = errText(qo.hyErr)
+	}
+	return res
+}
