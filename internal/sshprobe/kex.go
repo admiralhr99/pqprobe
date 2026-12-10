@@ -21,6 +21,16 @@ const (
 	curveP384
 )
 
+// pqKind selects the post-quantum KEM half of a key exchange method.
+type pqKind int
+
+const (
+	pqNone pqKind = iota
+	pqMLKEM768
+	pqMLKEM1024
+	pqSNTRUP761
+)
+
 func (c curveKind) ecdh() ecdh.Curve {
 	switch c {
 	case curveP256:
@@ -45,18 +55,21 @@ func (c curveKind) elliptic() elliptic.Curve {
 type kexMethod struct {
 	name  string
 	hash  func() hash.Hash
-	mlkem int // 768 or 1024 for the hybrids, 0 for a classical method
+	pq    pqKind
 	curve curveKind
 }
 
-func (m kexMethod) hybrid() bool { return m.mlkem != 0 }
+func (m kexMethod) hybrid() bool { return m.pq != pqNone }
 
-// hybridMethods are the ML-KEM hybrids of RFC 10042 (SSH_MSG_KEX_HYBRID_*).
-// The ML-KEM part comes first in both C_INIT and S_REPLY.
+// hybridMethods are the PQ hybrids pqprobe can execute live: RFC 10042 ML-KEM
+// hybrids and OpenSSH's sntrup761x25519-sha512 (under both its standardized
+// and @openssh.com names). The PQ part comes first in both C_INIT and S_REPLY.
 var hybridMethods = []kexMethod{
-	{name: "mlkem768x25519-sha256", hash: sha256.New, mlkem: 768, curve: curveX25519},
-	{name: "mlkem768nistp256-sha256", hash: sha256.New, mlkem: 768, curve: curveP256},
-	{name: "mlkem1024nistp384-sha384", hash: sha512.New384, mlkem: 1024, curve: curveP384},
+	{name: "mlkem768x25519-sha256", hash: sha256.New, pq: pqMLKEM768, curve: curveX25519},
+	{name: "mlkem768nistp256-sha256", hash: sha256.New, pq: pqMLKEM768, curve: curveP256},
+	{name: "mlkem1024nistp384-sha384", hash: sha512.New384, pq: pqMLKEM1024, curve: curveP384},
+	{name: "sntrup761x25519-sha512", hash: sha512.New, pq: pqSNTRUP761, curve: curveX25519},
+	{name: "sntrup761x25519-sha512@openssh.com", hash: sha512.New, pq: pqSNTRUP761, curve: curveX25519},
 }
 
 // controlMethods are classical methods used only to tell "the server refuses
@@ -83,6 +96,7 @@ type kexClient struct {
 	m      kexMethod
 	dk768  *mlkem.DecapsulationKey768
 	dk1024 *mlkem.DecapsulationKey1024
+	sntrup *sntrup761Key
 	priv   *ecdh.PrivateKey
 	init   []byte // C_INIT for the hybrids, Q_C for the classical methods
 }
@@ -93,29 +107,36 @@ func newKexClient(m kexMethod) (*kexClient, error) {
 	if c.priv, err = m.curve.ecdh().GenerateKey(rand.Reader); err != nil {
 		return nil, err
 	}
-	switch m.mlkem {
-	case 768:
+	switch m.pq {
+	case pqMLKEM768:
 		if c.dk768, err = mlkem.GenerateKey768(); err != nil {
 			return nil, err
 		}
 		c.init = append(c.init, c.dk768.EncapsulationKey().Bytes()...)
-	case 1024:
+	case pqMLKEM1024:
 		if c.dk1024, err = mlkem.GenerateKey1024(); err != nil {
 			return nil, err
 		}
 		c.init = append(c.init, c.dk1024.EncapsulationKey().Bytes()...)
+	case pqSNTRUP761:
+		if c.sntrup, err = generateSNTRUP761(); err != nil {
+			return nil, err
+		}
+		c.init = append(c.init, c.sntrup.publicKey()...)
 	}
 	c.init = append(c.init, c.priv.PublicKey().Bytes()...)
 	return c, nil
 }
 
-// ctLen is the length of the ML-KEM ciphertext at the front of S_REPLY.
+// ctLen is the length of the PQ ciphertext at the front of S_REPLY.
 func (m kexMethod) ctLen() int {
-	switch m.mlkem {
-	case 768:
+	switch m.pq {
+	case pqMLKEM768:
 		return mlkem.CiphertextSize768
-	case 1024:
+	case pqMLKEM1024:
 		return mlkem.CiphertextSize1024
+	case pqSNTRUP761:
+		return sntrup761CiphertextSize
 	}
 	return 0
 }
@@ -155,16 +176,19 @@ func (c *kexClient) secret(sReply []byte) ([]byte, error) {
 	var kpq []byte
 	if n := c.m.ctLen(); n > 0 {
 		if len(sReply) < n {
-			return nil, fmt.Errorf("server value is %d bytes, shorter than the %d-byte ML-KEM ciphertext", len(sReply), n)
+			return nil, fmt.Errorf("server value is %d bytes, shorter than the %d-byte PQ ciphertext", len(sReply), n)
 		}
 		var err error
-		if c.m.mlkem == 768 {
+		switch c.m.pq {
+		case pqMLKEM768:
 			kpq, err = c.dk768.Decapsulate(sReply[:n])
-		} else {
+		case pqMLKEM1024:
 			kpq, err = c.dk1024.Decapsulate(sReply[:n])
+		case pqSNTRUP761:
+			kpq, err = c.sntrup.decapsulate(sReply[:n])
 		}
 		if err != nil {
-			return nil, fmt.Errorf("ML-KEM decapsulation: %w", err)
+			return nil, fmt.Errorf("PQ decapsulation: %w", err)
 		}
 		cl = sReply[n:]
 	}
@@ -187,8 +211,8 @@ func (c *kexClient) secret(sReply []byte) ([]byte, error) {
 
 // exchangeHash is H of RFC 4253 section 8: the hash of V_C, V_S, I_C, I_S, K_S,
 // the client's and server's values and K, each as an SSH string. The hybrids
-// encode K as a string (RFC 10042); the classical methods encode it as an mpint
-// (RFC 5656, RFC 8731).
+// encode K as a string (RFC 10042 / sntrup761x25519); the classical methods
+// encode it as an mpint (RFC 5656, RFC 8731).
 func exchangeHash(m kexMethod, vc, vs string, ic, is, ks, cinit, sreply, k []byte) []byte {
 	var b []byte
 	b = appendString(b, []byte(vc))

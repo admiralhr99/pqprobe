@@ -229,6 +229,9 @@ func confirm(ctx context.Context, o Options, rep *check.Report, ki *KexInit) {
 			continue
 		}
 		seen[k] = true
+		if same, ok := kexAliases[k]; ok && seenIn(ki.Kex, same) {
+			continue // the same method under its other name runs instead
+		}
 		if m, ok := hybridByName(k); ok {
 			runs = append(runs, run{k, runExchange(ctx, o, m, nil)})
 		} else {
@@ -300,7 +303,13 @@ func confirm(ctx context.Context, o Options, rep *check.Report, ki *KexInit) {
 			continue
 		}
 		anyRunnable = true
-		rep.Add(confirmResult(r.ex, control))
+		res := confirmResult(r.ex, control)
+		for alias, same := range kexAliases {
+			if same == r.name && seenIn(ki.Kex, alias) {
+				res.Detail += "; the server also lists it as " + alias + ", the same method under its earlier name, which was not run again"
+			}
+		}
+		rep.Add(res)
 		if r.ex.outcome != OutcomeRefused || control == "" {
 			allRefused = false
 		}
@@ -308,9 +317,16 @@ func confirm(ctx context.Context, o Options, rep *check.Report, ki *KexInit) {
 	if anyRunnable && allRefused && !anyUnrunnable {
 		rep.Posture = check.PostureClassical
 		rep.Mode = check.ModeClassicalOnly
-		rep.Note("every ML-KEM hybrid the server advertises was refused when pqprobe offered it alone, while " + control +
+		rep.Note("every PQ hybrid the server advertises was refused when pqprobe offered it alone, while " + control +
 			" completed: from this vantage point the server serves classical key exchange only")
 	}
+}
+
+// kexAliases maps a method name to the name the same method has elsewhere.
+// OpenSSH 9.9 and later advertise sntrup761x25519-sha512 next to its
+// pre-standard @openssh.com name; one exchange answers for both.
+var kexAliases = map[string]string{
+	"sntrup761x25519-sha512@openssh.com": "sntrup761x25519-sha512",
 }
 
 func seenIn(list []string, s string) bool {
@@ -326,7 +342,7 @@ func unrunnableResult(name string) check.Result {
 	name = cleanText(name)
 	return check.Result{ID: "SSH-KEX-CONFIRMED", Subject: name, Title: "Hybrid KEX " + name + ": confirmed by an exchange",
 		Status: check.Info, Evidence: check.EvidenceAdvertised,
-		Detail: "advertised only: pqprobe has no implementation of this method to run (sntrup761 is not in Go's standard library)"}
+		Detail: "advertised only: pqprobe has no implementation of this method to run"}
 }
 
 // confirmResult turns one exchange into a result. control names the exchange

@@ -325,21 +325,27 @@ func disconnectPayload(code uint32, text string) []byte {
 func serverMath(m kexMethod, cinit []byte, compressed bool) (sreply, k []byte, err error) {
 	clPub := cinit
 	var kpq, ct []byte
-	switch m.mlkem {
-	case 768:
+	switch m.pq {
+	case pqMLKEM768:
 		ek, err := mlkem.NewEncapsulationKey768(cinit[:mlkem.EncapsulationKeySize768])
 		if err != nil {
 			return nil, nil, err
 		}
 		kpq, ct = ek.Encapsulate()
 		clPub = cinit[mlkem.EncapsulationKeySize768:]
-	case 1024:
+	case pqMLKEM1024:
 		ek, err := mlkem.NewEncapsulationKey1024(cinit[:mlkem.EncapsulationKeySize1024])
 		if err != nil {
 			return nil, nil, err
 		}
 		kpq, ct = ek.Encapsulate()
 		clPub = cinit[mlkem.EncapsulationKeySize1024:]
+	case pqSNTRUP761:
+		ct, kpq, err = sntrup761Encapsulate(cinit[:sntrup761PublicKeySize])
+		if err != nil {
+			return nil, nil, err
+		}
+		clPub = cinit[sntrup761PublicKeySize:]
 	}
 	curve := m.curve.ecdh()
 	priv, err := curve.GenerateKey(rand.Reader)
@@ -361,7 +367,7 @@ func serverMath(m kexMethod, cinit []byte, compressed bool) (sreply, k []byte, e
 		y := new(big.Int).SetBytes(pub[1+size:])
 		pub = elliptic.MarshalCompressed(m.curve.elliptic(), x, y)
 	}
-	if m.mlkem == 0 {
+	if m.pq == pqNone {
 		return pub, kcl, nil
 	}
 	h := m.hash()
@@ -377,7 +383,7 @@ func refExchangeHash(m kexMethod, vc, vs string, ic, is, ks, cinit, sreply, k []
 		buf = binary.BigEndian.AppendUint32(buf, uint32(len(f)))
 		buf = append(buf, f...)
 	}
-	if m.mlkem != 0 { // hybrid: K is a string
+	if m.pq != pqNone { // hybrid: K is a string
 		buf = binary.BigEndian.AppendUint32(buf, uint32(len(k)))
 		buf = append(buf, k...)
 	} else { // classical: K is an mpint

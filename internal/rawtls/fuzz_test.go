@@ -61,6 +61,34 @@ func FuzzProbeVersion(f *testing.F) {
 	})
 }
 
+// A QUIC datagram from the server, opened with the Initial keys of a fixed
+// connection ID, never panics, however it is cut or corrupted.
+func FuzzQUICInitial(f *testing.F) {
+	dcid := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	sk, err := deriveInitialKeys(dcid, true)
+	if err != nil {
+		f.Fatal(err)
+	}
+	sh := appendCryptoFrame(nil, 0, []byte{2, 0, 0, 4, 3, 3, 0, 0})
+	pkt, err := sealInitial(sk, dcid, dcid, nil, 0, sh, 0)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(pkt)
+	f.Add(append(append([]byte(nil), pkt...), pkt...)) // coalesced
+	f.Fuzz(func(t *testing.T, b []byte) {
+		rem := b
+		for len(rem) > 0 {
+			_, payload, n, err := openInitial(rem, sk)
+			if err != nil || n <= 0 {
+				return
+			}
+			_, _ = parseFrames(payload)
+			rem = rem[n:]
+		}
+	})
+}
+
 // The message parsers bound every length they read.
 func FuzzParsers(f *testing.F) {
 	f.Add(fakeServerHello(GroupX25519MLKEM768, make([]byte, 1120))[5:])
@@ -81,6 +109,14 @@ func FuzzParsers(f *testing.F) {
 		_ = parseEncryptedExtensions(b, &Outcome{})
 		_, _ = parseAlert(b)
 		_, _, _ = parseCompressedCertificate(b)
+		_, _ = quicParseServerHello(b)
+		_, _ = parseFrames(b)
+		_, _, _ = parseRetry(b, b[:min(len(b), 8)], nil)
+		var cs cryptoStream
+		if v, n, ok := readVarint(b); ok {
+			cs.add(v, b[n:])
+			_, _ = cs.serverHelloReady()
+		}
 		if len(b) >= chachaKeySize+chachaNonceSize {
 			a, _ := newChaCha20Poly1305(b[:chachaKeySize])
 			_, _ = a.Open(nil, b[chachaKeySize:chachaKeySize+chachaNonceSize], b[chachaKeySize+chachaNonceSize:], nil)
