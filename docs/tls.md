@@ -63,7 +63,7 @@ Four more registered hybrids are known by name but never offered: `SecP256r1MLKE
   - PostgreSQL: the SSLRequest is answered `N` or with an error message.
 - Everything else is `unknown`: a timeout, a reset, a reply that was not understood, an SMTP EHLO that was refused for another reason, or an upgrade that the server advertised and then refused.
 - `--helo NAME` sets the SMTP EHLO name; raise `--timeout` for a slow greeter.
-- Tested: the upgrade was checked against real servers for SMTP (`smtp.gmail.com:587`), IMAP (`imap.gmx.net:143`), POP3 (`pop.gmx.net:110`) and FTP (`test.rebex.net:21`), and the "server offers no upgrade" path against FTP (`ftp.gnu.org:21`, `AUTH TLS` answered 530) and PostgreSQL (`hh-pgsql-public.ebi.ac.uk:5432`, SSLRequest answered `N`). A PostgreSQL server that accepts the SSLRequest was tested only against local fake servers.
+- Tested: the upgrade was checked against real servers for SMTP (`smtp.gmail.com:587`), IMAP (`imap.gmx.net:143`), POP3 (`pop.gmx.net:110`) and FTP (`test.rebex.net:21`), and the "server offers no upgrade" path against FTP (`ftp.gnu.org:21`, `AUTH TLS` answered 530) and PostgreSQL (`hh-pgsql-public.ebi.ac.uk:5432`, SSLRequest answered `N`). A full probe of a server that accepts the upgrade runs in CI on every change against the Ubuntu packages of Postfix (SMTP STARTTLS) and PostgreSQL (SSLRequest answered `S`), both with TLS on loopback (`TestStartTLSOracle*`, the `starttls-interop` job).
 
 ## Certificates
 
