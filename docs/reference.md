@@ -37,7 +37,7 @@
 - [Apple Root Program Policy](https://github.com/apple/apple-root-program/blob/main/policy.md) (version 2.1 of 2026-12-10, section 1.7.1: ECDSA P-256 CA keys)
 - [ismywebsitepostquantum scoring source](https://github.com/rauchg/ismywebsitepostquantum/blob/main/src/lib/scoring.ts) (the `--score` rubric)
 - [MS-RDPBCGR: Remote Desktop Protocol, Basic Connectivity and Graphics Remoting](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/5073f4ed-1e93-45e1-b039-6e30c385867c) (the X.224 negotiation before TLS) and [Microsoft: Remote Desktop Protocol and PQC TLS 1.3 Hybrid](https://techcommunity.microsoft.com/blog/post-quantum-crypto-tech-blog/remote-desktop-protocol-and-pqc-tls-1-3-hybrid/4562178)
-- [CycloneDX 1.6 JSON reference](https://cyclonedx.org/docs/1.6/json/) (`--format cbom`)
+- [CycloneDX 1.7 JSON reference](https://cyclonedx.org/docs/1.7/json/) and [1.6](https://cyclonedx.org/docs/1.6/json/) (`--format cbom`), [CycloneDX specification](https://github.com/CycloneDX/specification) (schemas, `cryptography-defs.schema.json`) and [cyclonedx-gomod](https://github.com/CycloneDX/cyclonedx-gomod) (the release SBOMs)
 - [NCSC: cryptographic agility as part of your PQC migration](https://www.ncsc.gov.uk/blogs/cryptographic-agility-part-of-your-pqc-migration)
 - [Cloudflare PQC support matrix](https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-support/)
 - [Tailscale changelog](https://tailscale.com/changelog) (1.106.3 and 1.106.4) and [Tailscale: post-quantum key exchange](https://tailscale.com/blog/pqc-key-exchange)

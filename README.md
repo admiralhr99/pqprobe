@@ -33,13 +33,14 @@ summary: 1 pq, 0 partial, 0 classical, 0 unknown
 CGO_ENABLED=0 go install github.com/admiralhr99/pqprobe/cmd/pqprobe@latest
 ```
 
-Needs Go 1.27.4 or later; with an older `go` (1.21 and later) the default `GOTOOLCHAIN=auto` makes the go command download it. Go 1.27 brings the ML-DSA verifier pqprobe uses for TLS CertificateVerify, certificate chains and SSH `ssh-mldsa44-ed25519` host keys, so every build verifies them. `CGO_ENABLED=0` gives the static binary; without it a Linux build links the system resolver. `pqprobe --version` prints the module version it was installed at.
+Needs Go 1.27.5 or later (1.27.5 fixes GO-2026-7038, a CPU and memory exhaustion in `encoding/json`); with an older `go` (1.21 and later) the default `GOTOOLCHAIN=auto` makes the go command download it. Go 1.27 brings the ML-DSA verifier pqprobe uses for TLS CertificateVerify, certificate chains and SSH `ssh-mldsa44-ed25519` host keys, so every build verifies them. `CGO_ENABLED=0` gives the static binary; without it a Linux build links the system resolver. `pqprobe --version` prints the module version it was installed at.
 
-Prebuilt binaries for Linux, macOS (amd64, arm64) and Windows (amd64) are on the [Releases](https://github.com/admiralhr99/pqprobe/releases) page. Each release has a `SHA256SUMS` file and a GitHub build provenance attestation:
+Prebuilt binaries for Linux, macOS (amd64, arm64) and Windows (amd64) are on the [Releases](https://github.com/admiralhr99/pqprobe/releases) page. Each archive comes with a CycloneDX 1.7 SBOM (`pqprobe_<version>_<os>_<arch>.cdx.json`: the modules that build links, with the Go standard library, made by cyclonedx-gomod), and each release has a `SHA256SUMS` file, a GitHub build provenance attestation and an SBOM attestation per archive:
 
 ```
 sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify pqprobe_<version>_linux_amd64.tar.gz -R admiralhr99/pqprobe
+gh attestation verify pqprobe_<version>_linux_amd64.tar.gz -R admiralhr99/pqprobe --predicate-type https://cyclonedx.org/bom
 ```
 
 pqprobe is developed on macOS and Linux, and CI runs the test suite on Windows too. The Windows build runs the network probes (`tls`, `ssh`, `scan`) and `explain`; `wireguard live` and `local` call Unix tools and were not tested there.
@@ -70,7 +71,7 @@ pqprobe explain TLS-MODE                        # what a result means and how to
 | `pqprobe local [--ssh-host H] [--sshd]` | Local `ssh` client: PQ KEX support and the effective `KexAlgorithms` order (`ssh -G`), PQ key types; OpenSSH / OpenSSL / Go / Tailscale versions against the releases that enable PQ; Tailscale hybrid handshakes per peer (experimental). With `--sshd`: the SSH server's effective configuration (`sshd -T`). macOS-aware fixes ([docs/local.md](docs/local.md)) | local tools (`--sshd`: usually root) |
 | `pqprobe explain [ID]` | What a result ID means, how to fix it (nginx, Go, OpenSSL, sshd snippets) and what the check cannot tell; no ID lists them all | none |
 
-Global flags (every command accepts them): `--format text|json|jsonl|csv|html|cbom` (`--json` is an alias for `--format json`), `-o FILE`, `--fail-on classical|partial|unknown|none`, `--policy default|cnsa`, `--timeout` (per connection attempt, dial and handshake included; 8 s, 15 s for STARTTLS targets), `--socks5 host:port` (or `ALL_PROXY`), `--color auto|always|never` (the text report is coloured on a terminal; `NO_COLOR` turns it off), `-v`.
+Global flags (every command accepts them): `--format text|json|jsonl|csv|html|cbom` (`--json` is an alias for `--format json`), `--cbom-version 1.7|1.6`, `-o FILE`, `--fail-on classical|partial|unknown|none`, `--policy default|cnsa`, `--timeout` (per connection attempt, dial and handshake included; 8 s, 15 s for STARTTLS targets), `--socks5 host:port` (or `ALL_PROXY`), `--color auto|always|never` (the text report is coloured on a terminal; `NO_COLOR` turns it off), `-v`.
 Probe flags:
 
 - `tls`, `ssh` and `scan`: `--profile quick|standard|thorough`, `--concurrency N`, `--retries N` (extra attempts after a timeout, reset or early close; default 1, so up to 2 connections per probe), `--all-ips`.
@@ -98,7 +99,7 @@ pqprobe --require hybrid --format html -o report.html scan -i targets.txt
 
 ## Output
 
-`--format text|json|jsonl|csv|html|cbom` (`--json` is short for `--format json`) and `-o FILE`. `cbom` is a CycloneDX 1.6 cryptographic bill of materials, checked against the official schema in CI. The HTML report is one self-contained file (inline CSS, no JavaScript, a `default-src 'none'` CSP). Text that a server controls (banners, certificate names, error strings) is cleaned of control, bidirectional and zero-width characters before any format is written, CSV cells are neutralised against formula injection, and what a server can make pqprobe hold in memory is bounded. Target syntax (`host[:port[:service]]`, URLs, `-i FILE`, `nmap -oX`), the formats and the hardening in detail: [docs/output.md](docs/output.md).
+`--format text|json|jsonl|csv|html|cbom` (`--json` is short for `--format json`) and `-o FILE`. `cbom` is a CycloneDX 1.7 cryptographic bill of materials (`--cbom-version 1.6` for older tools), checked against the official schemas in CI. The HTML report is one self-contained file (inline CSS, no JavaScript, a `default-src 'none'` CSP). Text that a server controls (banners, certificate names, error strings) is cleaned of control, bidirectional and zero-width characters before any format is written, CSV cells are neutralised against formula injection, and what a server can make pqprobe hold in memory is bounded. Target syntax (`host[:port[:service]]`, URLs, `-i FILE`, `nmap -oX`), the formats and the hardening in detail: [docs/output.md](docs/output.md).
 
 ## Documentation
 

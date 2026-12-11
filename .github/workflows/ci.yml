@@ -37,6 +37,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go }}
+          check-latest: true  # the newest patch release, not the runner's cached one
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: go mod tidy
@@ -66,6 +67,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true  # the newest patch release, not the runner's cached one
       - name: install OpenSSL and OpenSSH
         run: |
           brew install openssl@4 openssh
@@ -101,6 +103,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true  # the newest patch release, not the runner's cached one
       - name: install and configure Postfix, PostgreSQL and xrdp
         run: |
           # Preseed postfix so the unattended install leaves a running local MTA.
@@ -147,6 +150,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true  # the newest patch release, not the runner's cached one
       - name: staticcheck
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
@@ -155,25 +159,70 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           "$(go env GOPATH)/bin/govulncheck" ./...
-      # --format cbom must stay valid CycloneDX 1.6: sample documents are
-      # checked against the official schema (pinned commit, hashes verified).
+      # --format cbom must stay valid CycloneDX: the 1.7 samples are checked
+      # against the official 1.7.2 schema (its algorithm-family and curve enums
+      # live in cryptography-defs.schema.json), the --cbom-version 1.6 samples
+      # against 1.6. Schemas come from pinned commits, hashes verified.
       - name: CycloneDX schema check of --format cbom
         run: |
           set -eu
           dir="$RUNNER_TEMP/cbom"
-          mkdir -p "$dir"
-          base=https://raw.githubusercontent.com/CycloneDX/specification/55343ba19dee1785acf1ce9191540d5fd7b590db/schema
-          for f in bom-1.6.schema.json spdx.schema.json jsf-0.82.schema.json; do
-            curl -fsSL -o "$dir/$f" "$base/$f"
+          mkdir -p "$dir/s17" "$dir/s16" "$dir/out"
+          base17=https://raw.githubusercontent.com/CycloneDX/specification/349314a9d7671d7d2ca5b711a725f49a73979da6/schema
+          for f in bom-1.7.schema.json cryptography-defs.schema.json spdx.schema.json jsf-0.82.schema.json; do
+            curl -fsSL -o "$dir/s17/$f" "$base17/$f"
           done
-          (cd "$dir" && sha256sum -c - <<'EOF'
+          base16=https://raw.githubusercontent.com/CycloneDX/specification/55343ba19dee1785acf1ce9191540d5fd7b590db/schema
+          for f in bom-1.6.schema.json spdx.schema.json jsf-0.82.schema.json; do
+            curl -fsSL -o "$dir/s16/$f" "$base16/$f"
+          done
+          (cd "$dir/s17" && sha256sum -c - <<'EOF'
+          73308edec3ab2d38bfffd993e96a042b594314143b6971a6e9ed98bbb6bd76ce  bom-1.7.schema.json
+          027b059a729a06d591bac79a584ef04f83fc32d91a826fdba6ad3c98a10e5b44  cryptography-defs.schema.json
+          8bae002c25e723db7ee1f26afde680ae1a2b1a8f6b4b4b0fd65dc3becb090aae  jsf-0.82.schema.json
+          4b345e2329f209f34e960ae2a8e7cb46a166907e6a45e94978565925dc47b359  spdx.schema.json
+          EOF
+          )
+          (cd "$dir/s16" && sha256sum -c - <<'EOF'
           3e92dddbc30cf7f6a02b80f0942b1a4cfd4fb1c26f1dfc4310afa9d613cafb93  bom-1.6.schema.json
           8bae002c25e723db7ee1f26afde680ae1a2b1a8f6b4b4b0fd65dc3becb090aae  jsf-0.82.schema.json
           baa9d3bd1ed57b6751b0887edead6b5063ff53ff7429cf85d476c6c94af0166e  spdx.schema.json
           EOF
           )
-          PQPROBE_CBOM_OUT="$dir" go test -count=1 -run '^TestCBOMSample$' ./internal/cli/
-          pipx run --spec check-jsonschema==0.40.0 check-jsonschema --schemafile "$dir/bom-1.6.schema.json" "$dir"/cbom-*.json
+          PQPROBE_CBOM_OUT="$dir/out" go test -count=1 -run '^TestCBOMSample$' ./internal/cli/
+          check() { pipx run --spec check-jsonschema==0.40.0 check-jsonschema "$@"; }
+          check --schemafile "$dir/s17/bom-1.7.schema.json" "$dir"/out/cbom17-*.json
+          check --schemafile "$dir/s16/bom-1.6.schema.json" "$dir"/out/cbom16-*.json
+          # The family and curve enums are a cross-file $ref: prove they are
+          # enforced, not silently skipped.
+          python3 - "$dir/out/cbom17-scan.json" "$dir/bad.json" <<'EOF'
+          import json, sys
+          doc = json.load(open(sys.argv[1]))
+          for c in doc["components"]:
+              ap = c.get("cryptoProperties", {}).get("algorithmProperties")
+              if ap and ap.get("algorithmFamily"):
+                  ap["algorithmFamily"] = "NOT-A-FAMILY"
+                  break
+          json.dump(doc, open(sys.argv[2], "w"))
+          EOF
+          if check --schemafile "$dir/s17/bom-1.7.schema.json" "$dir/bad.json" >/dev/null 2>&1; then
+            echo "an invalid algorithmFamily passed the 1.7 schema check" >&2
+            exit 1
+          fi
+      # The release workflow attaches a CycloneDX SBOM to every archive; make
+      # the same SBOMs here so a tag never fails on them.
+      - name: release SBOMs (dry run)
+        run: |
+          set -eu
+          go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
+          dir="$RUNNER_TEMP/cbom"
+          mkdir -p "$dir/sbom"
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            os="${target%/*}"; arch="${target#*/}"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" "$(go env GOPATH)/bin/cyclonedx-gomod" app -json -std -licenses -output-version 1.7 \
+              -main cmd/pqprobe -output "$dir/sbom/pqprobe_${os}_${arch}.cdx.json" .
+          done
+          pipx run --spec check-jsonschema==0.40.0 check-jsonschema --schemafile "$dir/s17/bom-1.7.schema.json" "$dir"/sbom/*.cdx.json
 
   cross-build:
     runs-on: ubuntu-latest
@@ -184,6 +233,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true  # the newest patch release, not the runner's cached one
       - name: build every release target
         run: |
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do

@@ -73,6 +73,7 @@ func exitFor(reports []*check.Report, failOn string) int {
 type opts struct {
 	json        bool   // --json, the alias of --format json
 	formatFlag  string // --format as given
+	cbomVersion string // --cbom-version: the CycloneDX spec of --format cbom
 	output      string // --output: write the report here instead of stdout
 	color       string // --color: auto, always or never
 	socks5      string
@@ -167,6 +168,7 @@ active, or a --require could not be decided).`,
 	f := root.PersistentFlags()
 	f.StringVar(&a.o.formatFlag, "format", "", "output format: "+formatList+" (default text)")
 	f.BoolVar(&a.o.json, "json", false, "alias for --format json")
+	f.StringVar(&a.o.cbomVersion, "cbom-version", cbomSpec17, "CycloneDX version of --format cbom: "+cbomSpec17+"|"+cbomSpec16)
 	f.StringVarP(&a.o.output, "output", "o", "", "write the report to FILE (mode 0600) instead of stdout")
 	f.StringVar(&a.o.socks5, "socks5", "", "dial through a SOCKS5 proxy (host:port); default honours ALL_PROXY")
 	f.DurationVar(&a.o.timeout, "timeout", defaultTimeout, "timeout for each connection, including its handshake (STARTTLS targets: 15s unless set)")

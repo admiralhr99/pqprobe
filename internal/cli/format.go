@@ -25,6 +25,9 @@ const (
 	formatCSV   = "csv"
 	formatHTML  = "html"
 	formatCBOM  = "cbom"
+	// formatCBOM16 is --format cbom with --cbom-version 1.6; it is not a
+	// --format value of its own.
+	formatCBOM16 = "cbom-1.6"
 )
 
 const formatList = "text|json|jsonl|csv|html|cbom"
@@ -53,6 +56,15 @@ func (o opts) format() (string, error) {
 			return "", fmt.Errorf("--json means --format json and conflicts with --format %s", f)
 		}
 		return formatJSON, nil
+	}
+	switch strings.TrimSpace(o.cbomVersion) {
+	case "", cbomSpec17:
+	case cbomSpec16:
+		if f == formatCBOM {
+			return formatCBOM16, nil
+		}
+	default:
+		return "", fmt.Errorf("unknown --cbom-version %q (use %s or %s)", o.cbomVersion, cbomSpec17, cbomSpec16)
 	}
 	return f, nil
 }
@@ -96,6 +108,18 @@ func sanitized(reps []*check.Report) []*check.Report {
 			res.Detail, res.Fix, res.Raw = many(res.Detail), many(res.Fix), many(res.Raw)
 			c.Results[i] = res
 		}
+		if r.TLS != nil {
+			f := *r.TLS
+			f.CipherSuite, f.CipherSuiteID = one(f.CipherSuite), one(f.CipherSuiteID)
+			if r.TLS.Leaf != nil {
+				l := *r.TLS.Leaf
+				l.Subject, l.Issuer, l.Serial = one(l.Subject), one(l.Issuer), one(l.Serial)
+				l.NotBefore, l.NotAfter, l.SHA256, l.SPKISHA256 = one(l.NotBefore), one(l.NotAfter), one(l.SHA256), one(l.SPKISHA256)
+				l.KeyAlg, l.SigAlg = one(l.KeyAlg), one(l.SigAlg)
+				f.Leaf = &l
+			}
+			c.TLS = &f
+		}
 		if r.Score != nil {
 			s := *r.Score
 			s.Grade = one(s.Grade)
@@ -132,7 +156,9 @@ func renderColor(w io.Writer, format, version string, reps []*check.Report, verb
 	case formatHTML:
 		return writeHTML(w, version, reps, verbose)
 	case formatCBOM:
-		return writeCBOM(w, version, reps)
+		return writeCBOM(w, version, cbomSpec17, reps)
+	case formatCBOM16:
+		return writeCBOM(w, version, cbomSpec16, reps)
 	case formatText, "":
 		writeText(w, reps, verbose, p)
 		return nil
