@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -172,6 +173,38 @@ func TestProbeTLS12OnlyServerStillRatesTheChain(t *testing.T) {
 	})
 	if r.Score == nil || r.Score.Total >= 20 {
 		t.Errorf("a TLS 1.2-only classical server must score low, got %+v", r.Score)
+	}
+}
+
+// The TLS 1.2 probe must rank groups the way a modern client does. crypto/tls
+// ignores the order of Config.CurvePreferences, so this rests on the godebug
+// line in go.mod (from Go 1.27.5 the default ranks P-384 and P-521 first).
+func TestProbeTLS12OffersTheModernGroupOrder(t *testing.T) {
+	var mu sync.Mutex
+	var offered [][]tls.CurveID
+	port, _ := startCounting(t, &tls.Config{MaxVersion: tls.VersionTLS12, GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+		ecdhe := slices.ContainsFunc(h.CipherSuites, func(id uint16) bool { return strings.Contains(tls.CipherSuiteName(id), "_ECDHE_") })
+		if ecdhe && slices.Contains(h.SupportedVersions, tls.VersionTLS12) && !slices.Contains(h.SupportedVersions, tls.VersionTLS13) {
+			mu.Lock()
+			offered = append(offered, slices.Clone(h.SupportedCurves))
+			mu.Unlock()
+		}
+		return nil, nil
+	}})
+	r := Probe(context.Background(), probeOpts(port, func(o *Options) { o.Score = true }))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(offered) == 0 {
+		t.Fatal("no TLS 1.2 ECDHE ClientHello reached the server")
+	}
+	want := []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521}
+	for _, got := range offered {
+		if !slices.Equal(got, want) {
+			t.Errorf("TLS 1.2 ClientHello offers %v, want the modern order %v", got, want)
+		}
+	}
+	if r.Score == nil {
+		t.Fatal("no score")
 	}
 }
 
