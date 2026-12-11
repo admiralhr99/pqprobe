@@ -37,6 +37,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go }}
+          check-latest: true  # the newest patch release, not the runner's cached one
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: go mod tidy
@@ -66,6 +67,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true  # the newest patch release, not the runner's cached one
       - name: install OpenSSL and OpenSSH
         run: |
           brew install openssl@4 openssh
@@ -101,6 +103,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true  # the newest patch release, not the runner's cached one
       - name: install and configure Postfix, PostgreSQL and xrdp
         run: |
           # Preseed postfix so the unattended install leaves a running local MTA.
@@ -147,6 +150,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true  # the newest patch release, not the runner's cached one
       - name: staticcheck
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
@@ -229,6 +233,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true  # the newest patch release, not the runner's cached one
       - name: build every release target
         run: |
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do

@@ -33,7 +33,7 @@ summary: 1 pq, 0 partial, 0 classical, 0 unknown
 CGO_ENABLED=0 go install github.com/admiralhr99/pqprobe/cmd/pqprobe@latest
 ```
 
-Needs Go 1.27.4 or later; with an older `go` (1.21 and later) the default `GOTOOLCHAIN=auto` makes the go command download it. Go 1.27 brings the ML-DSA verifier pqprobe uses for TLS CertificateVerify, certificate chains and SSH `ssh-mldsa44-ed25519` host keys, so every build verifies them. `CGO_ENABLED=0` gives the static binary; without it a Linux build links the system resolver. `pqprobe --version` prints the module version it was installed at.
+Needs Go 1.27.5 or later (1.27.5 fixes GO-2026-7038, a CPU and memory exhaustion in `encoding/json`); with an older `go` (1.21 and later) the default `GOTOOLCHAIN=auto` makes the go command download it. Go 1.27 brings the ML-DSA verifier pqprobe uses for TLS CertificateVerify, certificate chains and SSH `ssh-mldsa44-ed25519` host keys, so every build verifies them. `CGO_ENABLED=0` gives the static binary; without it a Linux build links the system resolver. `pqprobe --version` prints the module version it was installed at.
 
 Prebuilt binaries for Linux, macOS (amd64, arm64) and Windows (amd64) are on the [Releases](https://github.com/admiralhr99/pqprobe/releases) page. Each archive comes with a CycloneDX 1.7 SBOM (`pqprobe_<version>_<os>_<arch>.cdx.json`: the modules that build links, with the Go standard library, made by cyclonedx-gomod), and each release has a `SHA256SUMS` file, a GitHub build provenance attestation and an SBOM attestation per archive:
 
