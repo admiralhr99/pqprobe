@@ -212,6 +212,79 @@ func TestPaddedClientHello(t *testing.T) {
 	}
 }
 
+func TestSplitRecordClientHello(t *testing.T) {
+	addr := serveTLS(t, cfg13(t))
+	h := Hello{
+		ServerName:     "localhost",
+		Groups:         []uint16{GroupX25519},
+		Shares:         []uint16{GroupX25519},
+		PadTo:          1900,
+		MaxRecordBytes: 512,
+	}
+	out, err := Handshake(dialTest(t, addr), h, Options{VerifyFinished: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.CHBytes != 1900 || !out.KeyExchangeOK {
+		t.Fatalf("split ClientHello %d bytes, key exchange ok=%v", out.CHBytes, out.KeyExchangeOK)
+	}
+}
+
+// The hello must leave as the records asked for: a server reassembles either
+// way, so an accepted handshake alone does not show that it was split.
+func TestSplitRecordClientHelloOnTheWire(t *testing.T) {
+	for _, c := range []struct {
+		maxRec int
+		want   []int
+	}{
+		{512, []int{512, 512, 512, 364}},
+		{0, []int{1900}},
+	} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan []int, 1)
+		go func() {
+			var lens []int
+			defer func() { got <- lens }()
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			total, msg := 0, -1
+			for msg < 0 || total < msg {
+				hdr := make([]byte, 5)
+				if _, err := io.ReadFull(conn, hdr); err != nil || hdr[0] != recHandshake {
+					return
+				}
+				body := make([]byte, int(hdr[3])<<8|int(hdr[4]))
+				if _, err := io.ReadFull(conn, body); err != nil {
+					return
+				}
+				if msg < 0 && len(body) >= 4 {
+					msg = 4 + (int(body[1])<<16 | int(body[2])<<8 | int(body[3]))
+				}
+				lens = append(lens, len(body))
+				total += len(body)
+			}
+		}()
+		h := Hello{ServerName: "localhost", Groups: []uint16{GroupX25519}, Shares: []uint16{GroupX25519}, PadTo: 1900, MaxRecordBytes: c.maxRec}
+		_, _ = Handshake(dialTest(t, ln.Addr().String()), h, Options{})
+		lens := <-got
+		_ = ln.Close()
+		ok := len(lens) == len(c.want)
+		for i := 0; ok && i < len(c.want); i++ {
+			ok = lens[i] == c.want[i]
+		}
+		if !ok {
+			t.Errorf("MaxRecordBytes %d: records on the wire %v, want %v", c.maxRec, lens, c.want)
+		}
+	}
+}
+
 func TestLegacyVersionProbe(t *testing.T) {
 	old := cfg13(t)
 	old.MinVersion, old.MaxVersion = tls.VersionTLS10, tls.VersionTLS12

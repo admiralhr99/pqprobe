@@ -205,6 +205,13 @@ func (r *runner) phase3() {
 		h, _ := r.smallBaseline()
 		h.PadTo = padTarget
 		r.rawHS(rawBigCH, h, rawtls.Options{})
+		if r.thorough() {
+			// The same hello again, split across records: only the record
+			// boundaries differ from the unsplit one.
+			hSplit := h
+			hSplit.MaxRecordBytes = splitRecordBytes
+			r.rawHS(rawSplitCH, hSplit, rawtls.Options{})
+		}
 	}
 	r.wait()
 }
@@ -482,6 +489,10 @@ func assemble(r *runner, rep *check.Report) {
 		}
 		_, baseline := r.smallBaseline()
 		rep.Add(largeCHResult(baseline, ro, hy, hyRan))
+	}
+	if ro, ran := r.rawOut(rawSplitCH); ran {
+		big, _ := r.rawOut(rawBigCH)
+		rep.Add(splitCHResult(big, ro))
 	}
 	for _, l := range []struct {
 		id, key string

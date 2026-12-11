@@ -555,7 +555,7 @@ func ApplyControlFailure(r *check.Report, cause error) {
 		case res.Status == check.Fail && res.ID == starttlsID:
 			// A network that interferes with TLS may also strip the capability.
 			demote(res)
-		case res.Status == check.Warn && (res.ID == "TLS-HRR-FORCED" || res.ID == "TLS-LARGE-CH"):
+		case res.Status == check.Warn && (res.ID == "TLS-HRR-FORCED" || res.ID == "TLS-LARGE-CH" || res.ID == "TLS-SPLIT-CH"):
 			demote(res)
 		case res.Status == check.Pass && (res.ID == "TLS-10-ACCEPTED" || res.ID == "TLS-11-ACCEPTED" || res.ID == "TLS-SSL3-ACCEPTED"):
 			demote(res)

@@ -200,7 +200,7 @@ func handshake(conn net.Conn, h Hello, o Options, out *Outcome) error {
 	ch := buildClientHello(&h, random, sid, shares, nil)
 	out.CHBytes = len(ch)
 	start := time.Now()
-	if _, err := conn.Write(tlsRecord(recHandshake, 0x0301, ch)); err != nil {
+	if err := writeClientHello(conn, 0x0301, ch, h.MaxRecordBytes); err != nil {
 		return err
 	}
 	s := &session{br: bufio.NewReader(conn), out: out}
@@ -253,7 +253,7 @@ func handshake(conn net.Conn, h Hello, o Options, out *Outcome) error {
 		tr = append(tr, hashOf(sp.hash, ch)...)
 		tr = append(tr, shRaw...)
 		tr = append(tr, ch2...)
-		if _, werr := conn.Write(tlsRecord(recHandshake, 0x0303, ch2)); werr != nil {
+		if werr := writeClientHello(conn, 0x0303, ch2, h.MaxRecordBytes); werr != nil {
 			return werr
 		}
 		shares = []*keyShare{ks2}
@@ -390,6 +390,25 @@ func verifyFlight(conn net.Conn, s *session, sp suiteParams, secret, tr []byte, 
 		}
 		tr = append(tr, raw...)
 	}
+}
+
+// writeClientHello writes ch as one TLS handshake record, or across multiple
+// records of at most maxRec bytes each when maxRec > 0 (RFC 8446 §5.1).
+func writeClientHello(conn net.Conn, ver uint16, ch []byte, maxRec int) error {
+	if maxRec <= 0 || len(ch) <= maxRec {
+		_, err := conn.Write(tlsRecord(recHandshake, ver, ch))
+		return err
+	}
+	for off := 0; off < len(ch); off += maxRec {
+		end := off + maxRec
+		if end > len(ch) {
+			end = len(ch)
+		}
+		if _, err := conn.Write(tlsRecord(recHandshake, ver, ch[off:end])); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // finishClient sends the client Finished and a close_notify, best effort.

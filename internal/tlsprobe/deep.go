@@ -20,6 +20,10 @@ import (
 // than the hybrid ClientHello a modern client sends (about 1.5 KB).
 const padTarget = 1900
 
+// splitRecordBytes is the maximum TLS record payload used by TLS-SPLIT-CH:
+// a 1900-byte ClientHello splits across four TLS handshake records.
+const splitRecordBytes = 512
+
 // Names of the raw probes in the runner.
 const (
 	rawPure768   = "pure768"
@@ -33,6 +37,7 @@ const (
 	rawHRR       = "hrr-upgrade"
 	rawHRRForced = "hrr-forced"
 	rawBigCH     = "big-clienthello"
+	rawSplitCH   = "split-clienthello"
 	rawFallback  = "classical-fallback"
 )
 
@@ -335,6 +340,52 @@ func largeCHResult(baseline bool, big rawOutcome, hy outcome, hyRan bool) check.
 	case big.refused():
 		res.Status, res.Evidence = check.Info, check.EvidenceAlert
 		res.Detail = "the server answered a padded ClientHello with an alert, so a size problem cannot be separated from a policy refusal"
+	default:
+		res.Status, res.Evidence, res.Detail = check.Unknown, "", "inconclusive"
+	}
+	return res
+}
+
+// splitCHResult compares the padded classical ClientHello of TLS-LARGE-CH with
+// the same hello split across splitRecordBytes-byte TLS handshake records, which
+// RFC 8446 section 5.1 allows. Only the record boundaries differ, so the unsplit
+// hello is the control. Clients send today's hybrid ClientHellos in one record,
+// so this does not explain a failed hybrid probe; it shows whether a hello that
+// spans records, as any ClientHello over 16 KB must, gets through this path.
+func splitCHResult(big, split rawOutcome) check.Result {
+	res := check.Result{ID: "TLS-SPLIT-CH", Title: "ClientHello split across TLS records", Evidence: check.EvidenceComparison, Raw: rawText(split)}
+	size := padTarget
+	if split.out != nil && split.out.CHBytes > 0 {
+		size = split.out.CHBytes
+	}
+	_, bigAnswered := chosen(big.out)
+	_, answered := chosen(split.out)
+	silent := !split.answered() && split.err != nil && transient(split.err)
+	const fix = "Find the device that cannot reassemble a ClientHello spanning several TLS records (some firewalls, load balancers and TLS parsers read only the first record) and update or reconfigure it."
+	switch {
+	case !bigAnswered && answered:
+		res.Status = check.Info
+		res.Detail = fmt.Sprintf("a %d-byte ClientHello split across %d-byte TLS records was answered although the same hello in one record was not: "+
+			"the path drops large records, not ClientHellos that span records (see TLS-LARGE-CH)", size, splitRecordBytes)
+	case !bigAnswered:
+		res.Status, res.Evidence = check.Unknown, ""
+		res.Detail = "no control: the same ClientHello in one record was not answered (see TLS-LARGE-CH), so record splitting cannot be judged"
+	case answered:
+		res.Status = check.Pass
+		res.Detail = fmt.Sprintf("a %d-byte classical ClientHello split across %d-byte TLS records was answered, as the same hello in one record was", size, splitRecordBytes)
+	case silent:
+		res.Status = check.Warn
+		res.Detail = fmt.Sprintf("a %d-byte classical ClientHello split across %d-byte TLS records got no TLS answer (%s), while the same hello in one record was answered: "+
+			"the server or a device in front of it cannot reassemble a ClientHello that spans TLS records, so a ClientHello over 16 KB, which has to, would fail on this path",
+			size, splitRecordBytes, split.err)
+		res.Fix = fix
+	case split.out != nil && split.out.Alert != nil:
+		// Any alert counts, not only a refusal: the unsplit hello is the same
+		// message, so the record boundaries are the only thing it can be about.
+		res.Status = check.Warn
+		res.Detail = fmt.Sprintf("the server answered a %d-byte ClientHello split across %d-byte TLS records with %s, but the same hello in one record with a ServerHello: "+
+			"its TLS stack does not reassemble a ClientHello across records, which RFC 8446 section 5.1 requires", size, splitRecordBytes, split.out.Alert)
+		res.Fix = fix
 	default:
 		res.Status, res.Evidence, res.Detail = check.Unknown, "", "inconclusive"
 	}
