@@ -128,6 +128,7 @@ func TestApplyControlFailureResetsNegativeVerdicts(t *testing.T) {
 	r.Add(check.Result{ID: "TLS-REQUIRE", Status: check.Pass, Detail: "ok", Evidence: check.EvidenceDerived, Fix: "x"})
 	r.Add(check.Result{ID: "TLS-HRR-FORCED", Status: check.Warn, Detail: "refused", Evidence: check.EvidenceAlert, Fix: "x"})
 	r.Add(check.Result{ID: "TLS-LARGE-CH", Status: check.Warn, Detail: "dropped", Evidence: check.EvidenceComparison, Fix: "x"})
+	r.Add(check.Result{ID: "TLS-SPLIT-CH", Status: check.Warn, Detail: "dropped", Evidence: check.EvidenceComparison, Fix: "x"})
 	r.Add(check.Result{ID: "TLS-10-ACCEPTED", Status: check.Pass, Detail: "refused", Evidence: check.EvidenceAlert})
 	r.Add(check.Result{ID: "TLS-11-ACCEPTED", Status: check.Warn, Detail: "accepted", Evidence: check.EvidenceServerHello, Fix: "x"})
 	r.Add(check.Result{ID: "TLS-GROUP-PREF", Status: check.Pass, Detail: "ok", Evidence: check.EvidenceKeyShare})
@@ -140,7 +141,7 @@ func TestApplyControlFailureResetsNegativeVerdicts(t *testing.T) {
 	if !strings.Contains(r.Find("TLS-MODE").Detail, "control endpoint failed") || r.Find("TLS-MODE").Evidence != "" {
 		t.Errorf("TLS-MODE not reset: %+v", r.Find("TLS-MODE"))
 	}
-	for _, id := range []string{"TLS-REQUIRE", "TLS-HRR-FORCED", "TLS-LARGE-CH", "TLS-10-ACCEPTED"} {
+	for _, id := range []string{"TLS-REQUIRE", "TLS-HRR-FORCED", "TLS-LARGE-CH", "TLS-SPLIT-CH", "TLS-10-ACCEPTED"} {
 		res := r.Find(id)
 		if res.Status != check.Unknown || res.Evidence != "" || res.Fix != "" || !strings.Contains(res.Detail, "control endpoint failed") {
 			t.Errorf("%s not downgraded cleanly: %+v", id, res)

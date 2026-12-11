@@ -76,7 +76,7 @@ Probe flags:
 
 - `tls`, `ssh` and `scan`: `--profile quick|standard|thorough`, `--concurrency N`, `--retries N` (extra attempts after a timeout, reset or early close; default 1, so up to 2 connections per probe), `--all-ips`.
 - `tls` and `scan` only: `--per-target N`, `--require hybrid|pq-only`, `--score`, `--sni NAME`, `--ca-cert FILE` (extra roots, added to the system ones), `--control-host H` (repeat or comma-separate; default `cloudflare.com,www.google.com`), `--no-control`, `--helo NAME`.
-- `ssh` and `scan`: `--known-hosts FILE` (default `~/.ssh/known_hosts` when it exists; `none` turns it off).
+- `ssh` and `scan`: `--known-hosts FILE` (default: those of ssh's default files that exist, `~/.ssh/known_hosts`, `~/.ssh/known_hosts2`, `/etc/ssh/ssh_known_hosts`, `/etc/ssh/ssh_known_hosts2`; `none` turns it off).
 - `--starttls PROTO` is on `tls`; `scan` takes the protocol in the target. `-i FILE` and `--nmap FILE` are on `scan`.
 - `local`: `--ssh-host H`, `--sshd`, `--sshd-config FILE`, `--sshd-match user=U,host=H,addr=A` (either of the last two implies `--sshd`).
 
@@ -130,8 +130,8 @@ pqprobe --require hybrid --format html -o report.html scan -i targets.txt
 - Nothing here validates the *strength* of an implementation, only the negotiated algorithms.
 - Not a cryptographic inventory: no DTLS probe and only a first-flight QUIC probe (both run their own TLS 1.3 handshakes), no firmware or hardware roots of trust, no crypto inside applications, containers or binaries, no Certificate Transparency.
 - TLS 1.2 has no standardized hybrid key exchange (RFC 10024 defines the hybrids for TLS 1.3), so a server whose highest version is TLS 1.2 or older is classical whatever its cipher suites (shown by a completed TLS 1.2 handshake or a ServerHello naming the older version).
-- The large-ClientHello probe pads one classical hello; it does not test a ClientHello split across several TLS records or TCP segments.
-- `known_hosts` matching follows ssh's rules for the file but not `CheckHostIP`, `GlobalKnownHostsFile` or host certificates.
+- The ClientHello checks pad one classical hello (`TLS-LARGE-CH`) and split it across 512-byte TLS records (`TLS-SPLIT-CH`); where TCP segments break is left to the operating system.
+- `known_hosts` matching follows ssh's rules and default files but does not check host certificates (`@cert-authority`). A host's IP is looked up only when the target names one (`--all-ips`, Nmap input): ssh's `CheckHostIP` is off by default, and pqprobe does not apply it.
 
 ## Roadmap
 
@@ -140,7 +140,6 @@ pqprobe --require hybrid --format html -o report.html scan -i targets.txt
 - Subdomain discovery (CT logs)
 - Headscale and Tailscale PQ verification against live nodes
 - Checking `mlkem1024nistp384-sha384` against a real server (the OpenSSH builds tested here lack it)
-- A ClientHello split across several TLS records, for middleboxes that reassemble only one
 
 ## Related tools and credit
 

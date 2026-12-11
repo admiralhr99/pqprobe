@@ -210,6 +210,34 @@ func TestLargeCHResult(t *testing.T) {
 	}
 }
 
+func TestSplitCHResult(t *testing.T) {
+	answered := rawOutcome{out: &rawtls.Outcome{CHBytes: 1900, Version: wireTLS13, Group: rawtls.GroupX25519}}
+	cases := []struct {
+		name       string
+		big, split rawOutcome
+		want       check.Status
+		sub        string
+	}{
+		{"split hello answered like the unsplit one", answered, answered, check.Pass, "as the same hello in one record was"},
+		{"split hello dropped, unsplit one answered", answered, timedOut(), check.Warn, "cannot reassemble"},
+		{"split hello answered with decode_error, unsplit one answered", answered, alertOf(50), check.Warn, "decode_error(50)"},
+		{"split hello refused, unsplit one answered", answered, alertOf(40), check.Warn, "RFC 8446"},
+		{"only the split hello answered", timedOut(), answered, check.Info, "drops large records"},
+		{"no control: the unsplit hello failed too", timedOut(), timedOut(), check.Unknown, "no control"},
+		{"no control: the unsplit hello was refused", alertOf(40), timedOut(), check.Unknown, "no control"},
+		{"unexpected error", answered, rawOutcome{err: errors.New("boom")}, check.Unknown, "inconclusive"},
+	}
+	for _, c := range cases {
+		got := splitCHResult(c.big, c.split)
+		if got.ID != "TLS-SPLIT-CH" || got.Status != c.want || !strings.Contains(got.Detail, c.sub) {
+			t.Errorf("%s: %s %s %q, want %s containing %q", c.name, got.ID, got.Status, got.Detail, c.want, c.sub)
+		}
+		if got.Status == check.Warn && got.Fix == "" {
+			t.Errorf("%s: a warning needs a fix", c.name)
+		}
+	}
+}
+
 func TestLegacyResult(t *testing.T) {
 	hello := func(v uint16, accepted bool) legacyOutcome {
 		return legacyOutcome{out: &rawtls.LegacyOutcome{Accepted: accepted, ServerVersion: v}}

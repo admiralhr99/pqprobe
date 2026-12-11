@@ -121,6 +121,54 @@ func TestPreferKnown(t *testing.T) {
 	}
 }
 
+func TestMergeKnownHosts(t *testing.T) {
+	dir := t.TempDir()
+	userBlob, globalBlob := edBlob(t), edBlob(t)
+	userFile := filepath.Join(dir, "known_hosts")
+	globalFile := filepath.Join(dir, "ssh_known_hosts")
+	if err := os.WriteFile(userFile, []byte(khLineFor("user.example", "ssh-ed25519", userBlob)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalFile, []byte(
+		khLineFor("global.example", "ssh-ed25519", globalBlob)+
+			"@revoked * ssh-ed25519 "+base64.StdEncoding.EncodeToString(userBlob)+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	user, err := LoadKnownHosts(userFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	global, err := LoadKnownHosts(globalFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if MergeKnownHosts() != nil || MergeKnownHosts(nil, nil) != nil {
+		t.Fatal("nothing to merge must give nil")
+	}
+
+	k := MergeKnownHosts(user, nil, global)
+	if k.Path != userFile+", "+globalFile {
+		t.Fatalf("Path = %q", k.Path)
+	}
+	// A host from the global file matches and names its file and line.
+	res := knownHostsResult(k, knownHostNames("global.example", 22, ""), "ssh-ed25519", globalBlob, check.EvidenceHandshake)
+	if res.Status != check.Pass || !strings.Contains(res.Detail, globalFile+":1") {
+		t.Fatalf("global match: %s %q", res.Status, res.Detail)
+	}
+	// A @revoked line in the global file fails a key the user file trusts, as in ssh.
+	rev := knownHostsResult(k, knownHostNames("user.example", 22, ""), "ssh-ed25519", userBlob, check.EvidenceHandshake)
+	if rev.Status != check.Fail || !strings.Contains(rev.Detail, globalFile+":2") {
+		t.Fatalf("global revocation: %s %q", rev.Status, rev.Detail)
+	}
+	// One file keeps the short form, whatever its name.
+	one := MergeKnownHosts(nil, user)
+	res = knownHostsResult(one, knownHostNames("user.example", 22, ""), "ssh-ed25519", userBlob, check.EvidenceHandshake)
+	if res.Status != check.Pass || !strings.Contains(res.Detail, "matches line 1") {
+		t.Fatalf("single file: %s %q", res.Status, res.Detail)
+	}
+}
+
 // Against OpenSSH: known_hosts written by ssh-keygen itself (hashed with -H),
 // the key sshd really serves must match, and a different key must warn. The
 // server has an ed25519 and an ECDSA key; known_hosts holds only the ECDSA

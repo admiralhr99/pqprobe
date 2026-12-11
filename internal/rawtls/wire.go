@@ -152,6 +152,9 @@ type Hello struct {
 	// PadTo pads the ClientHello message to at least this many bytes with the
 	// RFC 7685 padding extension. Keep it below 16000 so it fits one record.
 	PadTo int
+	// MaxRecordBytes, when > 0, splits the ClientHello handshake message across
+	// multiple TLS handshake records of at most this many bytes (RFC 8446 §5.1).
+	MaxRecordBytes int
 	// CompressCertAlgs advertises RFC 8879 certificate compression algorithms.
 	CompressCertAlgs []uint16
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -113,11 +114,12 @@ type app struct {
 	log     zerolog.Logger
 	reports []*check.Report
 
-	// knownHosts is the parsed --known-hosts file of the current run, nil
-	// when there is none; defaultKnownHosts is the file used when the flag is
-	// not given (set by Execute, empty in tests).
+	// knownHosts is the parsed known_hosts of the current run, nil when there
+	// is none; defaultKnownHosts are the files read when --known-hosts is not
+	// given, ssh's default user and global files (set by Execute, empty in
+	// tests).
 	knownHosts        *sshprobe.KnownHosts
-	defaultKnownHosts string
+	defaultKnownHosts []string
 	roots             *x509.CertPool
 
 	// Seams for tests; the zero values are the process's own.
@@ -131,7 +133,10 @@ type app struct {
 func Execute(version string) int {
 	a := &app{version: version, out: os.Stdout, logOut: os.Stderr}
 	if home, err := os.UserHomeDir(); err == nil {
-		a.defaultKnownHosts = filepath.Join(home, ".ssh", "known_hosts")
+		a.defaultKnownHosts = []string{filepath.Join(home, ".ssh", "known_hosts"), filepath.Join(home, ".ssh", "known_hosts2")}
+	}
+	if runtime.GOOS != "windows" {
+		a.defaultKnownHosts = append(a.defaultKnownHosts, "/etc/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2")
 	}
 	a.log = zerolog.New(a.logWriter()).With().Timestamp().Logger().Level(zerolog.WarnLevel)
 
@@ -438,7 +443,7 @@ func (a *app) controlFlag(c *cobra.Command) {
 // knownHostsFlag adds --known-hosts to the commands that probe SSH.
 func (a *app) knownHostsFlag(c *cobra.Command) {
 	c.Flags().StringVar(&a.o.knownHosts, "known-hosts", "",
-		`compare SSH host keys with this known_hosts file (default ~/.ssh/known_hosts when it exists; "none" turns it off)`)
+		`compare SSH host keys with this known_hosts file (default: those of ssh's default files that exist, ~/.ssh/known_hosts[2] and /etc/ssh/ssh_known_hosts[2]; "none" turns it off)`)
 }
 
 func (a *app) scanCmd() *cobra.Command {

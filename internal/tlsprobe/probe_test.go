@@ -91,7 +91,7 @@ func TestProbeStandardProfileOnHybridServer(t *testing.T) {
 		"TLS-PURE-MLKEM768": check.Info, "TLS-10-ACCEPTED": check.Pass, "TLS-11-ACCEPTED": check.Pass,
 		"TLS-CERT-CHAIN": check.Info, "TLS-CERT-LIFETIME": check.Info, "TLS-REQUIRE": check.Pass,
 	})
-	absent(t, r, "TLS-HRR-FORCED", "TLS-MLDSA", "TLS-LARGE-CH", "TLS-SSL3-ACCEPTED", "TLS-PURE-MLKEM1024",
+	absent(t, r, "TLS-HRR-FORCED", "TLS-MLDSA", "TLS-LARGE-CH", "TLS-SPLIT-CH", "TLS-SSL3-ACCEPTED", "TLS-PURE-MLKEM1024",
 		"TLS-PURE-MLKEM512", "TLS-KEX-KYBER-DRAFT")
 	if r.Score != nil {
 		t.Error("the score is opt-in")
@@ -102,7 +102,7 @@ func TestProbeThoroughProfileAddsTheDeepProbes(t *testing.T) {
 	port, _ := startCounting(t, &tls.Config{})
 	r := Probe(context.Background(), probeOpts(port, func(o *Options) { o.Profile = ProfileThorough }))
 	present(t, r, map[string]check.Status{
-		"TLS-HRR-FORCED": check.Pass, "TLS-MLDSA": check.Info, "TLS-LARGE-CH": check.Pass,
+		"TLS-HRR-FORCED": check.Pass, "TLS-MLDSA": check.Info, "TLS-LARGE-CH": check.Pass, "TLS-SPLIT-CH": check.Pass,
 		"TLS-SSL3-ACCEPTED": check.Pass, "TLS-PURE-MLKEM1024": check.Info, "TLS-PURE-MLKEM768": check.Info,
 		"TLS-PURE-MLKEM512": check.Info, "TLS-KEX-KYBER-DRAFT": check.Info,
 	})
@@ -402,6 +402,25 @@ func TestProbeLargeClientHelloFilter(t *testing.T) {
 	}
 	if res := r.Find("TLS-LARGE-CH"); res != nil && res.Fix == "" {
 		t.Error("the large-ClientHello finding needs a fix")
+	}
+	// Splitting cannot explain a failed hybrid probe (clients send it in one
+	// record), so the symptom does not pull in the split-record probe.
+	absent(t, r, "TLS-SPLIT-CH")
+}
+
+func TestProbeSplitClientHelloFilter(t *testing.T) {
+	port, _ := startCounting(t, &tls.Config{})
+	upstream := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	// A device that drops a ClientHello whose first record ends before the
+	// message does; here only the split probe's first record is that long.
+	filtered := proxy(t, upstream, func(_, recordLen int) bool { return recordLen != splitRecordBytes })
+	r := Probe(context.Background(), probeOpts(filtered, func(o *Options) { o.Profile = ProfileThorough }))
+	present(t, r, map[string]check.Status{"TLS-LARGE-CH": check.Pass, "TLS-SPLIT-CH": check.Warn})
+	if r.Posture != check.PosturePQ {
+		t.Errorf("a device that drops split hellos must not change the posture (got %s)", r.Posture)
+	}
+	if res := r.Find("TLS-SPLIT-CH"); res != nil && (res.Fix == "" || !strings.Contains(res.Detail, "cannot reassemble")) {
+		t.Errorf("split-record finding: %+v", res)
 	}
 }
 

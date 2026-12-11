@@ -308,8 +308,8 @@ func (a *app) sshOptions(d dial.ContextDialer, t input.Target) sshprobe.Options 
 }
 
 // loadKnownHosts reads --known-hosts once per run, and only when a target is
-// SSH. A file named on the command line must load; the default
-// ~/.ssh/known_hosts is used only when it exists and parses.
+// SSH. A file named on the command line must load; otherwise ssh's default
+// user and global files are read, each only when it exists and parses.
 func (a *app) loadKnownHosts(ts []input.Target) error {
 	a.knownHosts = nil
 	need := false
@@ -322,27 +322,31 @@ func (a *app) loadKnownHosts(ts []input.Target) error {
 	if !need || strings.EqualFold(a.o.knownHosts, "none") {
 		return nil
 	}
-	p, explicit := a.o.knownHosts, a.o.knownHosts != ""
-	if !explicit {
-		p = a.defaultKnownHosts
-	}
-	if p == "" {
-		return nil
-	}
-	if strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			p = home + p[1:]
-		}
-	}
-	kh, err := sshprobe.LoadKnownHosts(p)
-	if err != nil {
-		if explicit {
+	if a.o.knownHosts != "" {
+		kh, err := sshprobe.LoadKnownHosts(expandTilde(a.o.knownHosts))
+		if err != nil {
 			return fmt.Errorf("--known-hosts: %w", err)
 		}
+		a.knownHosts = kh
 		return nil
 	}
-	a.knownHosts = kh
+	var ks []*sshprobe.KnownHosts
+	for _, p := range a.defaultKnownHosts {
+		if kh, err := sshprobe.LoadKnownHosts(expandTilde(p)); err == nil {
+			ks = append(ks, kh)
+		}
+	}
+	a.knownHosts = sshprobe.MergeKnownHosts(ks...)
 	return nil
+}
+
+func expandTilde(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return home + p[1:]
+		}
+	}
+	return p
 }
 
 func (a *app) probeSSH(ctx context.Context, d dial.ContextDialer, t input.Target) *check.Report {

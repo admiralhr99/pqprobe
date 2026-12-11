@@ -25,10 +25,12 @@ import (
 type KnownHosts struct {
 	Path  string
 	lines []khLine
+	multi bool // the lines come from more than one file, so results name the file
 }
 
 type khLine struct {
 	n       int      // line number, 1-based
+	path    string   // source file path
 	marker  string   // "", "@revoked" or "@cert-authority"
 	pats    []string // host patterns, hashed or plain
 	keyType string
@@ -48,6 +50,30 @@ func LoadKnownHosts(p string) (*KnownHosts, error) {
 	return ParseKnownHosts(io.LimitReader(f, maxKnownHostsBytes), p)
 }
 
+// MergeKnownHosts joins parsed known_hosts files in order, the way ssh reads its
+// user and global files together. Nil entries are skipped; the result is nil
+// when none is left.
+func MergeKnownHosts(ks ...*KnownHosts) *KnownHosts {
+	var m *KnownHosts
+	var paths []string
+	for _, k := range ks {
+		if k == nil {
+			continue
+		}
+		if m == nil {
+			m = &KnownHosts{}
+		}
+		m.lines = append(m.lines, k.lines...)
+		paths = append(paths, k.Path)
+	}
+	if m == nil {
+		return nil
+	}
+	m.Path = strings.Join(paths, ", ")
+	m.multi = len(paths) > 1
+	return m
+}
+
 // ParseKnownHosts parses known_hosts lines: [marker] patterns keytype key
 // [comment]. Lines it cannot parse are skipped, as ssh does.
 func ParseKnownHosts(r io.Reader, p string) (*KnownHosts, error) {
@@ -61,7 +87,7 @@ func ParseKnownHosts(r io.Reader, p string) (*KnownHosts, error) {
 		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
 			continue
 		}
-		l := khLine{n: n}
+		l := khLine{n: n, path: p}
 		if strings.HasPrefix(f[0], "@") {
 			l.marker, f = f[0], f[1:]
 		}
@@ -220,6 +246,12 @@ func knownHostsResult(k *KnownHosts, names []string, keyType string, blob []byte
 	fp := Fingerprint(blob)
 	keyType = cleanText(keyType)
 	res := check.Result{ID: "SSH-HOSTKEY-KNOWN", Title: "Host key against known_hosts (" + cleanText(k.Path) + ")", Evidence: evidence}
+	loc := func(l khLine) string {
+		if k.multi && l.path != "" {
+			return fmt.Sprintf("%s:%d", cleanText(l.path), l.n)
+		}
+		return fmt.Sprintf("line %d", l.n)
+	}
 	lines := k.lookup(names)
 	var match *khLine
 	var same, other []khLine
@@ -230,7 +262,7 @@ func knownHostsResult(k *KnownHosts, names []string, keyType string, blob []byte
 		case "@revoked":
 			if bytes.Equal(l.blob, blob) {
 				res.Status = check.Fail
-				res.Detail = fmt.Sprintf("the %s host key %s is marked @revoked on line %d", keyType, fp, l.n)
+				res.Detail = fmt.Sprintf("the %s host key %s is marked @revoked on %s", keyType, fp, loc(l))
 				res.Fix = "Do not connect: the key was revoked. Find out why before removing the line."
 				return res
 			}
@@ -252,14 +284,14 @@ func knownHostsResult(k *KnownHosts, names []string, keyType string, blob []byte
 	}
 	if match != nil {
 		res.Status = check.Pass
-		res.Detail = fmt.Sprintf("the %s host key %s matches line %d: this is the server known_hosts trusts", keyType, fp, match.n)
+		res.Detail = fmt.Sprintf("the %s host key %s matches %s: this is the server known_hosts trusts", keyType, fp, loc(*match))
 		return res
 	}
 	switch {
 	case len(same) > 0:
 		res.Status = check.Warn
-		res.Detail = fmt.Sprintf("known_hosts holds a different %s key for this host (line %d); the server sent %s. Either the host key "+
-			"was replaced, or this path does not lead to the server known_hosts trusts (a man in the middle)", keyType, same[0].n, fp)
+		res.Detail = fmt.Sprintf("known_hosts holds a different %s key for this host (%s); the server sent %s. Either the host key "+
+			"was replaced, or this path does not lead to the server known_hosts trusts (a man in the middle)", keyType, loc(same[0]), fp)
 		res.Fix = "Compare the server's fingerprint out of band (ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub on the server) before you run ssh-keygen -R <host>."
 	case len(other) > 0:
 		var types []string
