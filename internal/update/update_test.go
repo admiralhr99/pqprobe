@@ -175,7 +175,13 @@ func TestUpdateInstallsTheNewerRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Updated || !res.Newer || res.Latest != "v0.10.0" || res.Exe != exe || content(t, exe) != "NEW v0.10.0" {
+	// Run resolves links in the path (macOS /var is /private/var, Windows
+	// short names become long ones).
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Updated || !res.Newer || res.Latest != "v0.10.0" || res.Exe != resolved || content(t, exe) != "NEW v0.10.0" {
 		t.Fatalf("%+v %q", res, content(t, exe))
 	}
 	if st, _ := os.Stat(exe); runtime.GOOS != "windows" && st.Mode().Perm()&0o100 == 0 {
