@@ -25,6 +25,7 @@ const (
 // decided that an aligned alternative exists but is not in use.
 var cnsaIDs = map[string]bool{
 	"TLS-NSA-LIST":     true,
+	"TLS-P384":         true,
 	"SSH-KEX-NSA-LIST": true,
 	"WG-CURVE25519":    true,
 	"TLS-CERT":         true,

@@ -198,10 +198,18 @@ func TestProbeTLS12OffersTheModernGroupOrder(t *testing.T) {
 		t.Fatal("no TLS 1.2 ECDHE ClientHello reached the server")
 	}
 	want := []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521}
+	p384Only := 0
 	for _, got := range offered {
+		if slices.Equal(got, []tls.CurveID{tls.CurveP384}) {
+			p384Only++ // TLS-P384's own probe offers only P-384 on purpose
+			continue
+		}
 		if !slices.Equal(got, want) {
 			t.Errorf("TLS 1.2 ClientHello offers %v, want the modern order %v", got, want)
 		}
+	}
+	if p384Only != 1 || len(offered) < 2 {
+		t.Errorf("%d P-384-only hellos among %d, want exactly one next to the default ones", p384Only, len(offered))
 	}
 	if r.Score == nil {
 		t.Fatal("no score")

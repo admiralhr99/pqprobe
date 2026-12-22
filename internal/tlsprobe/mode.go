@@ -87,6 +87,11 @@ func requireResult(req, mode string) check.Result {
 		need = "post-quantum key exchange with no classical fallback"
 		pass = mode == check.ModeHybridRequired || mode == check.ModePurePQRequired
 		fail = mode == check.ModeHybridPreferred || mode == check.ModeClassicalPreferred || mode == check.ModeClassicalOnly
+	case RequireCNSA2:
+		// Only reached when no TLS was spoken (STARTTLS refused): the full
+		// check is cnsa2Result.
+		need = "TLS 1.3 with ML-KEM-1024 key exchange"
+		fail = mode == check.ModeClassicalOnly || mode == check.ModeClassicalPreferred
 	}
 	switch {
 	case pass:
@@ -95,9 +100,12 @@ func requireResult(req, mode string) check.Result {
 	case fail:
 		res.Status = check.Fail
 		res.Detail = "mode " + mode + " does not satisfy --require " + req + " (" + need + ")"
-		if req == RequireHybrid {
+		switch req {
+		case RequireHybrid:
 			res.Fix = fixText
-		} else {
+		case RequireCNSA2:
+			res.Fix = cnsa2Fix
+		default:
 			res.Fix = "Offer only post-quantum groups in the server's group list so clients without one are refused (OpenSSL: Groups = X25519MLKEM768:SecP384r1MLKEM1024). " +
 				"This locks out every client without hybrid support: check the client population first."
 		}
