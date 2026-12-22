@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -239,7 +240,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	if err != nil {
 		return res, fmt.Errorf("the new binary does not run here: %w; not installing", err)
 	}
-	if !strings.Contains(out, rel.Tag) {
+	if !slices.Contains(strings.Fields(out), rel.Tag) {
 		return res, fmt.Errorf("the new binary reports %q, not %s; not installing", strings.TrimSpace(out), rel.Tag)
 	}
 	if err := replace(tmp, exe, o.GOOS); err != nil {
@@ -516,10 +517,56 @@ func Compare(a, b string) (cmp int, ok bool) {
 		return 1, true
 	case pb.pre == "":
 		return -1, true
-	case pa.pre > pb.pre:
-		return 1, true
 	}
-	return -1, true
+	return comparePrerelease(pa.pre, pb.pre), true
+}
+
+// comparePrerelease compares two SemVer 2.0.0 prerelease strings identifier by
+// identifier: numeric identifiers compare numerically and have lower precedence
+// than non-numeric ones; a longer set has higher precedence when all preceding
+// identifiers match.
+func comparePrerelease(a, b string) int {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(pa) && i < len(pb); i++ {
+		if pa[i] == pb[i] {
+			continue
+		}
+		na, aNum := parseNum(pa[i])
+		nb, bNum := parseNum(pb[i])
+		switch {
+		case aNum && bNum:
+			if na > nb {
+				return 1
+			}
+			return -1
+		case aNum != bNum:
+			if aNum {
+				return -1
+			}
+			return 1
+		case pa[i] > pb[i]:
+			return 1
+		default:
+			return -1
+		}
+	}
+	if len(pa) > len(pb) {
+		return 1
+	}
+	return -1
+}
+
+func parseNum(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
 }
 
 type semver struct {

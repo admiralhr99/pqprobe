@@ -19,6 +19,7 @@ var startTLSFix = map[starttls.Protocol]string{
 	starttls.POP3:     "Enable TLS in the POP3 server (Dovecot: ssl = yes, or required) and advertise STLS, or serve POP3S on port 995.",
 	starttls.FTP:      "Enable explicit FTPS (vsftpd: ssl_enable=YES; ProFTPD: TLSEngine on) and refuse plain logins.",
 	starttls.Postgres: "Set ssl = on in postgresql.conf with ssl_cert_file and ssl_key_file, and require it with hostssl lines in pg_hba.conf.",
+	starttls.RDP:      "Require TLS instead of Standard RDP Security: Windows Group Policy \"Require use of specific security layer for remote (RDP) connections\" = SSL (registry SecurityLayer = 2 under ...\\Terminal Server\\WinStations\\RDP-Tcp), ideally with Network Level Authentication; xrdp: security_layer=tls in xrdp.ini.",
 }
 
 // starttlsErr returns the upgrade error inside err, if there is one. Every
