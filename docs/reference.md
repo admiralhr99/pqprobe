@@ -12,7 +12,7 @@
 | LibreSSL | 4.3.x adds an `X25519MLKEM768` TLS key share (first stable release 4.3.2) and 4.4 makes libtls prefer it, per its [release notes](https://www.libressl.org/releases.html) (not tested here); the macOS system `openssl` is LibreSSL 3.3.6 |
 | Go | 1.24+ (`crypto/tls`) |
 | Java | JDK 27 puts `X25519MLKEM768` first in the default groups and does not enable the two NIST-curve hybrids by default ([JEP 527](https://openjdk.org/jeps/527); not tested here) |
-| Tailscale | 1.106.3+ (peers must also be new); the status label needs 1.106.4+ |
+| Tailscale | 1.106.3+ (peers must also be new); the status label needs 1.106.4+, and 1.106.6+ keeps it after a session ends (`LastProtocol`) |
 
 ## Glossary
 
@@ -40,7 +40,7 @@
 - [CycloneDX 1.7 JSON reference](https://cyclonedx.org/docs/1.7/json/) and [1.6](https://cyclonedx.org/docs/1.6/json/) (`--format cbom`), [CycloneDX specification](https://github.com/CycloneDX/specification) (schemas, `cryptography-defs.schema.json`) and [cyclonedx-gomod](https://github.com/CycloneDX/cyclonedx-gomod) (the release SBOMs)
 - [NCSC: cryptographic agility as part of your PQC migration](https://www.ncsc.gov.uk/blogs/cryptographic-agility-part-of-your-pqc-migration)
 - [Cloudflare PQC support matrix](https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-support/)
-- [Tailscale changelog](https://tailscale.com/changelog) (1.106.3 and 1.106.4) and [Tailscale: post-quantum key exchange](https://tailscale.com/blog/pqc-key-exchange)
-- [Rosenpass](https://rosenpass.eu) and [NetBird PR #1153](https://github.com/netbirdio/netbird/pull/1153)
+- [Tailscale changelog](https://tailscale.com/changelog) (1.106.3, 1.106.4 and 1.106.6), [Tailscale: post-quantum key exchange](https://tailscale.com/blog/pqc-key-exchange) and the [ipn/ipnstate source](https://github.com/tailscale/tailscale/blob/main/ipn/ipnstate/ipnstate.go) (`Protocol`, `LastProtocol`)
+- [Rosenpass](https://rosenpass.eu), [NetBird PR #1153](https://github.com/netbirdio/netbird/pull/1153), [NetBird: post-quantum key exchange](https://docs.netbird.io/client/post-quantum-key-exchange) and the [client/status source](https://github.com/netbirdio/netbird/blob/main/client/status/status.go) (`mlkemEnabled`, `mlkemStrict`, `quantumResistance`)
 - [Let's Encrypt: crypto algorithms (2026-12-03)](https://letsencrypt.org/2026/12/03/crypto-algorithms)
 - [LibreSSL release notes](https://www.libressl.org/releases.html) and [JEP 527](https://openjdk.org/jeps/527)

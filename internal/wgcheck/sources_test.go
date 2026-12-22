@@ -163,7 +163,7 @@ func netbirdHost(qr10, qr20 bool) sourceHost {
 
 func TestNetbirdAllPeersQuantumResistantIsPQ(t *testing.T) {
 	r := netbirdHost(true, true).live(t)
-	if r.Posture != check.PosturePQ || !strings.Contains(notes(r), "NetBird reports Rosenpass active for wg0/") {
+	if r.Posture != check.PosturePQ || !strings.Contains(notes(r), "NetBird reports a post-quantum PSK (Rosenpass) for wg0/") {
 		t.Fatalf("%s %v", r.Posture, r.Notes)
 	}
 }
@@ -184,7 +184,7 @@ func TestNetbirdMixedPeersIsPartial(t *testing.T) {
 		}
 	}
 	if r.Posture != check.PosturePartial || pass != 1 || warn != 1 ||
-		!strings.Contains(r.Find("WG-ROSENPASS").Detail, "1 of 2 peers") || !strings.Contains(notes(r), "NetBird reports no Rosenpass for wg0/") {
+		!strings.Contains(r.Find("WG-ROSENPASS").Detail, "1 of 2 peers") || !strings.Contains(notes(r), "NetBird reports no post-quantum PSK for wg0/") {
 		t.Fatalf("%s pass=%d warn=%d %+v %v", r.Posture, pass, warn, r.Find("WG-ROSENPASS"), r.Notes)
 	}
 }
@@ -195,5 +195,99 @@ func TestNetbirdUnreadableStatusIsPartial(t *testing.T) {
 	}}.live(t)
 	if r.Posture != check.PosturePartial || !strings.Contains(r.Find("WG-ROSENPASS").Detail, "could not be read") {
 		t.Fatalf("%s %+v", r.Posture, r.Find("WG-ROSENPASS"))
+	}
+}
+
+// netbirdJSONHost answers `netbird status --json` with status.
+func netbirdJSONHost(status string) sourceHost {
+	return sourceHost{procs: map[string]string{"netbird": "100"}, other: func(name string, args []string) ([]byte, int, error) {
+		if name == "netbird" && strings.Join(args, " ") == "status --json" {
+			return []byte(status), 0, nil
+		}
+		return nil, 1, nil
+	}}
+}
+
+// mlkemStatus is a NetBird 0.85 status with the built-in ML-KEM exchange on:
+// the top-level quantumResistance (Rosenpass) is false, and each peer's
+// quantumResistance says whether its PSK came from the exchange.
+func mlkemStatus(strict, qr10, qr20 bool) string {
+	return fmt.Sprintf(`{"quantumResistance":false,"quantumResistancePermissive":false,"mlkemEnabled":true,"mlkemStrict":%t,"peers":{"total":2,"details":[
+		{"publicKey":%q,"quantumResistance":%t},{"publicKey":%q,"quantumResistance":%t}]}}`, strict, key(10), qr10, key(20), qr20)
+}
+
+// NetBird 0.85 with ML-KEM: the agent line names ML-KEM instead of "off",
+// and every protected peer is tied to it.
+func TestNetbirdMLKEMIsPQ(t *testing.T) {
+	r := netbirdJSONHost(mlkemStatus(false, true, true)).live(t)
+	d := r.Find("WG-ROSENPASS").Detail
+	if r.Posture != check.PosturePQ || !strings.Contains(d, "exchange ML-KEM permissive") || !strings.Contains(d, "2 of 2 peers") ||
+		strings.Contains(d, "exchange off") || !strings.Contains(notes(r), "NetBird reports a post-quantum PSK (ML-KEM) for wg0/") {
+		t.Fatalf("%s %q %v", r.Posture, d, r.Notes)
+	}
+	n := 0
+	for _, res := range r.Results {
+		if res.ID == "WG-NETBIRD-PEER" {
+			n++
+			if res.Status != check.Pass || !strings.Contains(res.Detail, "(ML-KEM)") {
+				t.Fatalf("%+v", res)
+			}
+		}
+	}
+	if n != 2 {
+		t.Fatalf("%d WG-NETBIRD-PEER results", n)
+	}
+}
+
+// A peer the ML-KEM exchange has not covered: partial, a warning that fits
+// the mode, and a fix that names the ML-KEM flag, not the deprecated
+// Rosenpass one.
+func TestNetbirdMLKEMFallbackPointsAtMLKEM(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		r := netbirdJSONHost(mlkemStatus(strict, true, false)).live(t)
+		var warn *check.Result
+		for i, res := range r.Results {
+			if res.ID == "WG-NETBIRD-PEER" && res.Status == check.Warn {
+				warn = &r.Results[i]
+			}
+		}
+		want := "not converged"
+		if strict {
+			want = "strict mode"
+		}
+		if r.Posture != check.PosturePartial || warn == nil || !strings.Contains(warn.Detail, want) ||
+			!strings.Contains(warn.Fix, "--enable-pq-mlkem") || strings.Contains(warn.Fix, "up --enable-rosenpass") {
+			t.Fatalf("strict=%t %s %+v", strict, r.Posture, warn)
+		}
+	}
+}
+
+func TestNetbirdMechanism(t *testing.T) {
+	for _, c := range []struct {
+		rp, perm, mlkem, strict bool
+		want                    string
+	}{
+		{false, false, false, false, "none"},
+		{true, false, false, false, "Rosenpass strict"},
+		{true, true, false, false, "Rosenpass permissive"},
+		{false, false, true, false, "ML-KEM permissive"},
+		{false, false, true, true, "ML-KEM strict"},
+		{true, true, true, false, "ML-KEM permissive"}, // ML-KEM wins, as in the agent
+	} {
+		if got := netbirdMechanism(c.rp, c.perm, c.mlkem, c.strict); got != c.want {
+			t.Errorf("%+v: %q", c, got)
+		}
+	}
+	if netbirdKind("none") != "exchange not reported" || netbirdKind("ML-KEM strict") != "ML-KEM" {
+		t.Error("netbirdKind")
+	}
+}
+
+// An agent older than 0.85 sends no mlkem fields: Rosenpass, named as
+// deprecated.
+func TestNetbirdRosenpassIsNamedDeprecated(t *testing.T) {
+	r := netbirdHost(true, true).live(t)
+	if d := r.Find("WG-ROSENPASS").Detail; !strings.Contains(d, "Rosenpass permissive") || !strings.Contains(d, "deprecated") {
+		t.Fatalf("%q", d)
 	}
 }
