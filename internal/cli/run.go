@@ -304,7 +304,17 @@ func (a *app) sshOptions(d dial.ContextDialer, t input.Target) sshprobe.Options 
 		Host: t.Host, Port: t.Port, IP: t.IP, Timeout: a.timeout(), Dialer: d,
 		Confirm: a.profile() != tlsprobe.ProfileQuick, Retries: a.o.retries,
 		KnownHosts: a.knownHosts,
+		Require:    a.sshRequirement(),
 	}
+}
+
+// sshRequirement is the --require gate that also applies to SSH targets:
+// only cnsa2 has an SSH reading.
+func (a *app) sshRequirement() string {
+	if a.requirement() == tlsprobe.RequireCNSA2 {
+		return sshprobe.RequireCNSA2
+	}
+	return ""
 }
 
 // loadKnownHosts reads --known-hosts once per run, and only when a target is
@@ -415,6 +425,9 @@ func (a *app) run(ctx context.Context, ts []input.Target) error {
 	reps := make([]*check.Report, len(ts))
 	forEach(ctx, len(ts), a.o.concurrency, func(i int) {
 		reps[i] = a.probeTarget(ctx, d, ts[i])
+		if reps[i] != nil && ts[i].Line > 0 && a.o.inputFile != "" && a.o.inputFile != "-" {
+			reps[i].Origin = &check.Origin{File: a.o.inputFile, Line: ts[i].Line}
+		}
 	})
 	var all, tlsReps []*check.Report
 	for i, r := range reps {

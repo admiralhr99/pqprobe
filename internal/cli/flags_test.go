@@ -278,7 +278,7 @@ func TestBadFlagsFailBeforeAnythingIsProbed(t *testing.T) {
 		{"output in a missing directory", []string{"tls", "-o", filepath.Join(dir, "no", "r.json"), target, noControl}, "--output"},
 		{"format on explain", []string{"explain", "--format", "xml"}, "--format"},
 		{"output on wg", []string{"wg", "conf", "x.conf", "-o", dir}, "directory"},
-		{"ssh has no --require", []string{"ssh", "--require", "hybrid", target}, "unknown flag"},
+		{"ssh refuses a TLS-only --require", []string{"ssh", "--require", "hybrid", target}, "applies to TLS targets"},
 		{"ssh has no --score", []string{"ssh", "--score", target}, "unknown flag"},
 		{"ssh has no --per-target", []string{"ssh", "--per-target", "2", target}, "unknown flag"},
 		{"ssh profile", []string{"ssh", "--profile", "fast", target}, "--profile"},
@@ -452,8 +452,8 @@ func TestOptionsFollowTheFlags(t *testing.T) {
 }
 
 func TestHelpListsTheProbeFlags(t *testing.T) {
-	all := []string{"--profile", "--concurrency", "--retries", "--format", "--output"}
-	tlsOnly := []string{"--per-target", "--require", "--score"}
+	all := []string{"--profile", "--concurrency", "--retries", "--format", "--output", "--require"}
+	tlsOnly := []string{"--per-target", "--score"}
 	for _, c := range []struct {
 		cmd    string
 		want   []string

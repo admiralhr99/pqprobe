@@ -40,6 +40,8 @@ type Options struct {
 	// confirming exchange whose signature verified (SSH-HOSTKEY-KNOWN), and
 	// the host-key types it holds for the target are offered first.
 	KnownHosts *KnownHosts
+	// Require is "" or RequireCNSA2, which adds SSH-REQUIRE.
+	Require string
 }
 
 // addr is the host:port to dial.
@@ -114,11 +116,18 @@ func Probe(ctx context.Context, o Options) *check.Report {
 	if err != nil {
 		rep.Add(check.Result{ID: "SSH-KEX-PQ", Title: "Post-quantum hybrid KEX offered", Status: check.Unknown,
 			Detail: "could not read the server's algorithm list", Raw: cleanText(err.Error())})
+		if o.Require == RequireCNSA2 {
+			rep.Add(check.Result{ID: "SSH-REQUIRE", Title: "Required: CNSA 2.0 (transitional)", Status: check.Unknown,
+				Detail: "--require cnsa2 cannot be confirmed: the server's algorithm list could not be read"})
+		}
 		return rep
 	}
 	Analyze(rep, banner, ki)
 	if o.Confirm {
 		confirm(ctx, o, rep, ki)
+	}
+	if o.Require == RequireCNSA2 {
+		rep.Add(cnsa2Result(ctx, o, ki))
 	}
 	return rep
 }

@@ -149,6 +149,15 @@ type Report struct {
 	Score   *Score    `json:"score,omitempty"`
 	Results []Result  `json:"results"`
 	Notes   []string  `json:"notes,omitempty"`
+	// Origin is the file the report came from, for output formats that
+	// point at files (SARIF); nil for a target given on the command line.
+	Origin *Origin `json:"-"`
+}
+
+// Origin names a file and, when known, the line a report came from.
+type Origin struct {
+	File string // as the user gave it
+	Line int    // 1-based; 0 when the whole file is meant
 }
 
 // TLSFacts are facts from completed TLS handshakes.

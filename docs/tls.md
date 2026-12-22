@@ -95,7 +95,13 @@ Two differences from the site, both from what pqprobe can see: the P-256 CA rule
 
 It mixes three things: the key-exchange line is the harvest-now-decrypt-later part, the protocol line is hygiene, and the two certificate lines are authentication and migration lead time. That is why `cloudflare.com` in the README example has a `pq` posture and a 50: its key exchange is post-quantum, but its chain has a P-256 intermediate (no certificate points) and TLS 1.0/1.1 are still accepted. Read the posture for confidentiality and `auth` for authentication; the score follows the published rubric so it stays comparable with that site.
 
-## `--require hybrid|pq-only`
+## `--require hybrid|pq-only|cnsa2`
 
-A gate for pipelines, TLS targets only. `hybrid` passes on hybrid-preferred and hybrid-required and fails on the classical modes and on pure-pq-required. `pq-only` passes on hybrid-required and pure-pq-required and fails on hybrid-preferred and the classical modes. A mode that could not be determined is `unknown`.
+A gate for pipelines. `hybrid` passes on hybrid-preferred and hybrid-required and fails on the classical modes and on pure-pq-required. `pq-only` passes on hybrid-required and pure-pq-required and fails on hybrid-preferred and the classical modes. A mode that could not be determined is `unknown`. Both are TLS-only.
+
+`cnsa2` is CNSA 2.0, read the transitional way, for TLS and SSH targets. TLS (`TLS-REQUIRE`): TLS 1.3, `SecP384r1MLKEM1024` or `MLKEM1024` accepted, and every served certificate (a served root aside) on ML-DSA-87, or on P-384, P-521 or RSA-3072+ keys while public CAs cannot issue ML-DSA-87; the detail says which. The ML-KEM-1024 probes run in every profile when `cnsa2` is given. SSH (`SSH-REQUIRE`, see [ssh.md](ssh.md)): an `mlkem1024nistp384-sha384` exchange whose host-key signature verifies, with pqprobe offering only `ssh-mldsa87-p384`, `ecdsa-sha2-nistp384` and `ecdsa-sha2-nistp521`. `cnsa2` is a gate; `--policy cnsa` stays the advisory reading of the NSA inventory list ([nsa-advisory.md](nsa-advisory.md)).
+
+## `TLS-P384`: the classical fallback
+
+Standard and thorough profiles. When no hybrid group is in play, Chrome lists `x25519` first with an `x25519` share, while Firefox Nightly and Go 1.27.5 list `secp384r1` first with a `secp384r1` share. `TLS-P384` tries `secp384r1` alone (TLS 1.3 with the server Finished verified, and TLS 1.2), then the two classical clients, and names the group each gets (a HelloRetryRequest is named). It passes when `secp384r1` is accepted and a client that prefers it keeps it; it is `info` with a fix when `secp384r1` is refused or such a client is moved to another curve, and `--policy cnsa` makes that a warning.
 A failed requirement exits **2** at once. An undetermined one exits **3** whatever `--fail-on` says.

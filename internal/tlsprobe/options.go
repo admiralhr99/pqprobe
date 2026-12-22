@@ -46,6 +46,10 @@ func ParseProfile(s string) (Profile, error) {
 const (
 	RequireHybrid = "hybrid"  // a hybrid group must be accepted and used by a default client
 	RequirePQOnly = "pq-only" // as hybrid, and clients without a PQ group must be refused
+	// RequireCNSA2 is CNSA 2.0, transitional: TLS 1.3, an ML-KEM-1024 group,
+	// and a chain on ML-DSA-87 or on the CNSA 1.0 keys (P-384, P-521,
+	// RSA-3072+) while public CAs cannot issue ML-DSA-87.
+	RequireCNSA2 = "cnsa2"
 )
 
 // ParseRequire validates a --require value; "" means no requirement.
@@ -57,8 +61,10 @@ func ParseRequire(s string) (string, error) {
 		return RequireHybrid, nil
 	case RequirePQOnly:
 		return RequirePQOnly, nil
+	case RequireCNSA2:
+		return RequireCNSA2, nil
 	}
-	return "", fmt.Errorf("unknown --require %q (use hybrid or pq-only)", s)
+	return "", fmt.Errorf("unknown --require %q (use hybrid, pq-only or cnsa2)", s)
 }
 
 const defaultPerTarget = 8
@@ -86,7 +92,7 @@ type Options struct {
 	PerTarget int            // concurrent handshakes against this target (default 8)
 	Retries   int            // extra attempts after a timeout, reset or EOF; alerts are never retried
 	Score     bool           // compute the 100-point score
-	Require   string         // "", RequireHybrid or RequirePQOnly: adds TLS-REQUIRE
+	Require   string         // "", RequireHybrid, RequirePQOnly or RequireCNSA2: adds TLS-REQUIRE
 	Roots     *x509.CertPool // optional custom CA roots for certificate verification
 
 	sem chan struct{} // set by Probe: bounds concurrent handshakes

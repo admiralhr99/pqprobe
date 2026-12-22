@@ -129,6 +129,7 @@ func (r *runner) phase2() {
 			r.goHS(kexKey(g), []tls.CurveID{g.curve}, tls.VersionTLS13, tls.VersionTLS13, nil)
 		}
 		r.goHS("rsa", nil, tls.VersionTLS12, tls.VersionTLS12, rsaKexSuites)
+		r.p384Probes(verify)
 		r.rawHS(rawPure768, single(rawtls.GroupMLKEM768), verify)
 		r.legacyHS("v10", rawtls.VersionTLS10)
 		r.legacyHS("v11", rawtls.VersionTLS11)
@@ -145,6 +146,9 @@ func (r *runner) phase2() {
 				r.quicHS()
 			}
 		}
+	}
+	if r.o.Require == RequireCNSA2 {
+		r.cnsa2Probes(verify)
 	}
 	// An alert to the X25519-only control may only mean the server lacks X25519;
 	// a client offering every classical group tells the two apart.
@@ -459,6 +463,12 @@ func assemble(r *runner, rep *check.Report) {
 			rep.Add(hrrForcedResult(hy, ro))
 		}
 	}
+	if one, ran := r.rawOut(rawP384); ran {
+		a, _ := r.rawOut(rawClsX25519)
+		b, _ := r.rawOut(rawClsP384)
+		t12p, t12pRan := r.goOut(goTLS12P384)
+		rep.Add(p384Result(one, a, b, t12p, t12pRan, tls13Seen, tls12Only))
+	}
 	if ro, ran := r.rawOut(rawMLDSA); ran {
 		rep.Add(mldsaResult(ro, tls13Seen, tls12Only))
 	}
@@ -545,7 +555,10 @@ func assemble(r *runner, rep *check.Report) {
 			"because the server's Finished is verified before it checks the client, but a TLS 1.2 handshake the server aborts may have failed " +
 			"for the missing certificate rather than for its key exchange")
 	}
-	if o.Require != "" {
+	switch {
+	case o.Require == RequireCNSA2:
+		rep.Add(r.cnsa2Require(tls13Seen, tls12Only, chain))
+	case o.Require != "":
 		rep.Add(requireResult(o.Require, mode))
 	}
 	if o.Score {

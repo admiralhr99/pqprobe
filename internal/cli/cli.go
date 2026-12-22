@@ -55,13 +55,15 @@ func exitFor(reports []*check.Report, failOn string) int {
 		if r.Posture == check.PostureUnknown {
 			unknown = true
 		}
-		if req := r.Find("TLS-REQUIRE"); req != nil {
-			switch req.Status {
-			case check.Fail:
-				return ExitThreshold
-			case check.Pass:
-			default:
-				requireUnknown = true
+		for _, id := range []string{"TLS-REQUIRE", "SSH-REQUIRE"} {
+			if req := r.Find(id); req != nil {
+				switch req.Status {
+				case check.Fail:
+					return ExitThreshold
+				case check.Pass:
+				default:
+					requireUnknown = true
+				}
 			}
 		}
 	}
@@ -99,6 +101,7 @@ type opts struct {
 	score       bool     // add the 100-point score to TLS reports
 	caCert      string   // PEM file of extra root CAs, added to the system roots
 	knownHosts  string   // ssh: known_hosts file to compare host keys with; "none" disables
+	sarifFile   string   // --format sarif: file for findings that came from no file
 }
 
 // Defaults of the probe flags.
@@ -175,6 +178,8 @@ active, or a --require could not be decided).`,
 	f.BoolVar(&a.o.json, "json", false, "alias for --format json")
 	f.StringVar(&a.o.cbomVersion, "cbom-version", cbomSpec17, "CycloneDX version of --format cbom: "+cbomSpec17+"|"+cbomSpec16)
 	f.StringVarP(&a.o.output, "output", "o", "", "write the report to FILE (mode 0600) instead of stdout")
+	f.StringVar(&a.o.sarifFile, "sarif-file", "", "with --format sarif: repository file to point findings at when they came from no -i target file or config "+
+		"(GitHub code scanning shows only findings that point at a file)")
 	f.StringVar(&a.o.socks5, "socks5", "", "dial through a SOCKS5 proxy (host:port); default honours ALL_PROXY")
 	f.DurationVar(&a.o.timeout, "timeout", defaultTimeout, "timeout for each connection, including its handshake (STARTTLS targets: 15s unless set)")
 	f.StringVar(&a.o.failOn, "fail-on", "none", "exit 2 when a posture is at or below: classical|partial|unknown|none")
@@ -259,6 +264,11 @@ func (a *app) emit() error {
 	if err != nil {
 		return err
 	}
+	if format == formatSARIF {
+		a.anchorSARIF()
+	} else if a.o.sarifFile != "" {
+		return fmt.Errorf("--sarif-file needs --format sarif")
+	}
 	p := palette{on: format == formatText && a.colorOn()}
 	err = writeOutput(a.o.output, a.out, func(w io.Writer) error {
 		return renderColor(w, format, a.version, a.reports, a.o.verbose, p)
@@ -270,6 +280,22 @@ func (a *app) emit() error {
 		fmt.Fprintf(a.stderr(), "wrote %d %s to %s\n", len(a.reports), plural(len(a.reports), "report"), a.o.output)
 	}
 	return nil
+}
+
+// anchorSARIF points reports that came from no file at --sarif-file, and says
+// on stderr how many findings GitHub code scanning will not be able to show.
+func (a *app) anchorSARIF() {
+	if a.o.sarifFile != "" {
+		for _, r := range a.reports {
+			if r != nil && (r.Origin == nil || r.Origin.File == "") {
+				r.Origin = &check.Origin{File: a.o.sarifFile}
+			}
+		}
+	}
+	if n := sarifUnanchored(a.reports); n > 0 {
+		fmt.Fprintf(a.stderr(), "sarif: %d %s point at no file, and GitHub code scanning does not show those: "+
+			"list the targets in a file in the repository and pass it with -i, or name a file with --sarif-file\n", n, plural(n, "finding"))
+	}
 }
 
 func plural(n int, word string) string {
@@ -286,9 +312,9 @@ func (a *app) probeFlags(c *cobra.Command, tls bool) {
 	f.StringVar(&a.o.profile, "profile", "standard", "how much to probe: quick|standard|thorough")
 	f.IntVar(&a.o.concurrency, "concurrency", defaultConcurrency, "targets probed at the same time")
 	f.IntVar(&a.o.retries, "retries", defaultRetries, "extra attempts after a timeout, reset or early close: 1 means up to 2 connections per probe (an alert or a refusal is never retried)")
+	f.StringVar(&a.o.require, "require", "", "gate: hybrid|pq-only (TLS) or cnsa2 (TLS and SSH); exit 2 when a target does not meet it, 3 when that cannot be decided")
 	if tls {
 		f.IntVar(&a.o.perTarget, "per-target", 0, "handshakes open at once against one target (default 8; 2 for STARTTLS)")
-		f.StringVar(&a.o.require, "require", "", "gate: hybrid|pq-only; exit 2 when a TLS target does not meet it, 3 when that cannot be decided")
 		f.BoolVar(&a.o.score, "score", false, "add the 100-point score to TLS reports")
 		f.StringVar(&a.o.caCert, "ca-cert", "", "PEM file of extra root CA certificates, added to the system roots for TLS chain verification")
 	}
@@ -421,6 +447,9 @@ func (a *app) sshCmd() *cobra.Command {
 		Short: "Read an SSH server's advertised KEX/host-key lists, no auth (default port 22)",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if a.o.require != "" && a.sshRequirement() == "" {
+				return fmt.Errorf("--require %s applies to TLS targets; for ssh use --require cnsa2", a.o.require)
+			}
 			ts, err := splitTargets(args, 22, input.ServiceSSH)
 			if err != nil {
 				return err
@@ -501,6 +530,7 @@ func (a *app) wgCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				rep.Origin = &check.Origin{File: p}
 				a.reports = append(a.reports, rep)
 			}
 			return a.emit()

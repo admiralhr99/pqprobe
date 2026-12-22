@@ -19,8 +19,10 @@ A hybrid such as `X25519MLKEM768` stays secure as long as either of its two part
 
 The advisory's actions reach well past what a network scanner sees: firmware signatures, hardware roots of trust, acquisition, and the cryptography inside applications and devices. Running pqprobe over a network is one input to the inventory step, not the inventory itself.
 
-`--policy default` (the default) changes nothing. With `--policy cnsa`, an `info` result with a non-empty fix among `TLS-NSA-LIST`, `SSH-KEX-NSA-LIST`, `WG-CURVE25519`, `TLS-CERT` and `TLS-CERT-CHAIN` becomes `warn`, and when at least one result was converted a `pq` posture is capped at `partial`; `classical` and `unknown` are never touched and nothing is raised. This is a policy choice ("stay inside P-384/P-521 + ML-KEM-1024"), not a claim that a 256-bit-curve hybrid is broken.
+`--policy default` (the default) changes nothing. With `--policy cnsa`, an `info` result with a non-empty fix among `TLS-NSA-LIST`, `TLS-P384`, `SSH-KEX-NSA-LIST`, `WG-CURVE25519`, `TLS-CERT` and `TLS-CERT-CHAIN` becomes `warn`, and when at least one result was converted a `pq` posture is capped at `partial`; `classical` and `unknown` are never touched and nothing is raised. This is a policy choice ("stay inside P-384/P-521 + ML-KEM-1024"), not a claim that a 256-bit-curve hybrid is broken.
 
 ```
 pqprobe --policy cnsa --fail-on partial scan example.com:443   # exit 2 for a hybrid with a 256-bit curve part
 ```
+
+For a pass/fail gate on CNSA 2.0 itself (ML-KEM-1024, and ML-DSA-87 or the CNSA 1.0 keys during the transition) use `--require cnsa2` ([tls.md](tls.md#--require-hybridpq-onlycnsa2), [ssh.md](ssh.md)).

@@ -30,6 +30,7 @@ type Target struct {
 	Service string // ServiceTLS, ServiceSSH or a starttls.Protocol name
 	SNI     string // TLS server name when it differs from Host
 	IP      string // connect to this address instead of resolving Host (Nmap import, --all-ips)
+	Line    int    // 1-based line of the target file that listed it; 0 otherwise
 }
 
 // StartTLS returns the in-band upgrade protocol of the target, or "".
@@ -284,6 +285,7 @@ func ParseList(r io.Reader, name string) ([]Target, error) {
 			}
 			continue
 		}
+		t.Line = n
 		out = append(out, t)
 	}
 	if err := sc.Err(); err != nil {
