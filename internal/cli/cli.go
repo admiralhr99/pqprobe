@@ -55,13 +55,15 @@ func exitFor(reports []*check.Report, failOn string) int {
 		if r.Posture == check.PostureUnknown {
 			unknown = true
 		}
-		if req := r.Find("TLS-REQUIRE"); req != nil {
-			switch req.Status {
-			case check.Fail:
-				return ExitThreshold
-			case check.Pass:
-			default:
-				requireUnknown = true
+		for _, id := range []string{"TLS-REQUIRE", "SSH-REQUIRE"} {
+			if req := r.Find(id); req != nil {
+				switch req.Status {
+				case check.Fail:
+					return ExitThreshold
+				case check.Pass:
+				default:
+					requireUnknown = true
+				}
 			}
 		}
 	}
@@ -310,9 +312,9 @@ func (a *app) probeFlags(c *cobra.Command, tls bool) {
 	f.StringVar(&a.o.profile, "profile", "standard", "how much to probe: quick|standard|thorough")
 	f.IntVar(&a.o.concurrency, "concurrency", defaultConcurrency, "targets probed at the same time")
 	f.IntVar(&a.o.retries, "retries", defaultRetries, "extra attempts after a timeout, reset or early close: 1 means up to 2 connections per probe (an alert or a refusal is never retried)")
+	f.StringVar(&a.o.require, "require", "", "gate: hybrid|pq-only (TLS) or cnsa2 (TLS and SSH); exit 2 when a target does not meet it, 3 when that cannot be decided")
 	if tls {
 		f.IntVar(&a.o.perTarget, "per-target", 0, "handshakes open at once against one target (default 8; 2 for STARTTLS)")
-		f.StringVar(&a.o.require, "require", "", "gate: hybrid|pq-only; exit 2 when a TLS target does not meet it, 3 when that cannot be decided")
 		f.BoolVar(&a.o.score, "score", false, "add the 100-point score to TLS reports")
 		f.StringVar(&a.o.caCert, "ca-cert", "", "PEM file of extra root CA certificates, added to the system roots for TLS chain verification")
 	}
@@ -445,6 +447,9 @@ func (a *app) sshCmd() *cobra.Command {
 		Short: "Read an SSH server's advertised KEX/host-key lists, no auth (default port 22)",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if a.o.require != "" && a.sshRequirement() == "" {
+				return fmt.Errorf("--require %s applies to TLS targets; for ssh use --require cnsa2", a.o.require)
+			}
 			ts, err := splitTargets(args, 22, input.ServiceSSH)
 			if err != nil {
 				return err

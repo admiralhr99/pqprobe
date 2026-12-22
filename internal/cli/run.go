@@ -304,7 +304,17 @@ func (a *app) sshOptions(d dial.ContextDialer, t input.Target) sshprobe.Options 
 		Host: t.Host, Port: t.Port, IP: t.IP, Timeout: a.timeout(), Dialer: d,
 		Confirm: a.profile() != tlsprobe.ProfileQuick, Retries: a.o.retries,
 		KnownHosts: a.knownHosts,
+		Require:    a.sshRequirement(),
 	}
+}
+
+// sshRequirement is the --require gate that also applies to SSH targets:
+// only cnsa2 has an SSH reading.
+func (a *app) sshRequirement() string {
+	if a.requirement() == tlsprobe.RequireCNSA2 {
+		return sshprobe.RequireCNSA2
+	}
+	return ""
 }
 
 // loadKnownHosts reads --known-hosts once per run, and only when a target is

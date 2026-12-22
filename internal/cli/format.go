@@ -121,6 +121,11 @@ func sanitized(reps []*check.Report) []*check.Report {
 			}
 			c.TLS = &f
 		}
+		if r.Origin != nil {
+			o := *r.Origin
+			o.File = one(o.File)
+			c.Origin = &o
+		}
 		if r.Score != nil {
 			s := *r.Score
 			s.Grade = one(s.Grade)
