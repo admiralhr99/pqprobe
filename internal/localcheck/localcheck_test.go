@@ -48,6 +48,39 @@ func TestSSHClientPrefersPQ(t *testing.T) {
 	}
 }
 
+func TestTailscaleWithoutALabelNamesBothFields(t *testing.T) {
+	r := Tailscale(context.Background(), script{"tailscale status --json": entry(`{"Peer":{"a":{"Online":true}}}`, 0)})
+	res := r.Find("TS-PROTOCOL")
+	if res.Status != check.Info || !strings.Contains(res.Detail, "LastProtocol") || !strings.Contains(res.Detail, "1.106.6") {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// On macOS the classical-first line comes from /etc/ssh/crypto.conf, which the
+// usual grep does not cover; the fix names it and the user-level override.
+func TestSSHClientFixOnMacNamesCryptoConf(t *testing.T) {
+	sc := func(os string) script {
+		return script{
+			"uname -s":   entry(os+"\n", 0),
+			"ssh -Q kex": entry(kexAll, 0),
+			"ssh -G h":   entry("kexalgorithms ecdh-sha2-nistp256,mlkem768x25519-sha256\n", 0),
+		}
+	}
+	mac := SSHClient(context.Background(), sc("Darwin"), "h").Find("SSH-CLIENT-KEX-PREFERRED")
+	for _, want := range []string{"/etc/ssh/crypto.conf 2>/dev/null", "100-macos.conf", "top of ~/.ssh/config", "    KexAlgorithms ^mlkem768x25519-sha256\n"} {
+		if !strings.Contains(mac.Fix, want) {
+			t.Errorf("macOS fix lacks %q:\n%s", want, mac.Fix)
+		}
+	}
+	if mac.Status != check.Warn {
+		t.Errorf("status %s", mac.Status)
+	}
+	linux := SSHClient(context.Background(), sc("Linux"), "h").Find("SSH-CLIENT-KEX-PREFERRED")
+	if strings.Contains(linux.Fix, "100-macos.conf") {
+		t.Errorf("the macOS note belongs on macOS only:\n%s", linux.Fix)
+	}
+}
+
 func TestSSHClientConfigPutsClassicalFirstIsPartial(t *testing.T) {
 	r := SSHClient(context.Background(), script{
 		"ssh -Q kex": entry(kexAll, 0),
@@ -154,11 +187,15 @@ func TestTailscaleProtocolLabel(t *testing.T) {
 	classical := `{"Peer":{"a":{"Protocol":"wg-v1"},"b":{"Protocol":"wg-v1","Online":true}}}`
 	// An offline peer's label is not current: it is not rated.
 	offline := `{"Peer":{"a":{"Protocol":"wg-v1-ts-pqh-v1"},"b":{"Protocol":"wg-v1","Online":false}}}`
+	// 1.106.6+: LastProtocol outlives the session, so idle peers are rated too.
+	idle := `{"Peer":{"a":{"LastProtocol":"wg-v1-ts-pqh-v1","Online":true},"b":{"LastProtocol":"wg-v1-ts-pqh-v1"}}}`
+	idleMixed := `{"Peer":{"a":{"LastProtocol":"wg-v1-ts-pqh-v1","Protocol":"wg-v1-ts-pqh-v1"},"b":{"LastProtocol":"wg-v1"}}}`
 	for name, c := range map[string]struct {
 		json string
 		want check.Posture
 	}{"hybrid": {hybrid, check.PosturePQ}, "mixed": {mixed, check.PosturePartial}, "none": {none, check.PostureUnknown},
-		"classical": {classical, check.PostureClassical}, "offline peer not rated": {offline, check.PosturePQ}} {
+		"classical": {classical, check.PostureClassical}, "offline peer not rated": {offline, check.PosturePQ},
+		"idle peers rated by LastProtocol": {idle, check.PosturePQ}, "idle peer that fell back": {idleMixed, check.PosturePartial}} {
 		r := Tailscale(context.Background(), script{"tailscale status --json": entry(c.json, 0)})
 		if r.Posture != c.want {
 			t.Errorf("%s: posture %s want %s", name, r.Posture, c.want)

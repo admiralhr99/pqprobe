@@ -268,8 +268,9 @@ func configTargets(b []byte) []target {
 
 // netbirdStatus reads `netbird status --json`: each peer's WireGuard public
 // key and its quantumResistance flag (Rosenpass active for that peer). The
-// field names are those of NetBird's client/status package; they have not
-// been checked against a live node.
+// field names match the json tags of NetBird's client/status package
+// (quantumResistance, quantumResistancePermissive, peers.details[].publicKey);
+// they have not been read from a live node.
 func netbirdStatus(ctx context.Context, run sysrun.Runner) (map[string]bool, string, error) {
 	out, exit, err := run.Run(ctx, "netbird", "status", "--json")
 	if err != nil {

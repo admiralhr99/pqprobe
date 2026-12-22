@@ -73,14 +73,20 @@ func bestPQKex(supported []string) string {
 // kexFix tells how to get a hybrid to the front of the effective list. ssh
 // keeps the FIRST KexAlgorithms value it finds, so a second line added below an
 // existing one changes nothing; the ^ form moves a method to the front of the
-// build's default list instead of replacing the list.
-func kexFix(best string, excluded bool) string {
+// build's default list instead of replacing the list. On macOS the system's
+// line sits in /etc/ssh/crypto.conf, included from ssh_config.d/100-macos.conf.
+func kexFix(best string, excluded, mac bool) string {
 	s := "Put a hybrid first in the KexAlgorithms line that applies to this host:\n" +
 		"    KexAlgorithms " + best + ",<the methods you already list>\n" +
 		"To keep this build's default list and only move the hybrid to the front, use the ^ form:\n" +
 		"    KexAlgorithms ^" + best + "\n" +
 		"ssh uses the first KexAlgorithms value it finds, so edit the existing line instead of adding another one below it.\n" +
-		"Find the line: grep -n -i kexalgorithms ~/.ssh/config /etc/ssh/ssh_config /etc/ssh/ssh_config.d/* 2>/dev/null\n"
+		"Find the line: grep -n -i kexalgorithms ~/.ssh/config /etc/ssh/ssh_config /etc/ssh/ssh_config.d/* /etc/ssh/crypto.conf 2>/dev/null\n"
+	if mac {
+		s += "macOS: /etc/ssh/ssh_config.d/100-macos.conf includes /etc/ssh/crypto.conf (a link into /etc/ssh/crypto/), whose KexAlgorithms ^ line puts a classical method first. " +
+			"~/.ssh/config is read before it, so put this at the top of ~/.ssh/config, before any Host line:\n" +
+			"    KexAlgorithms ^" + best + "\n"
+	}
 	if excluded {
 		s += "Or delete the override and check what the default gives.\n"
 	}
@@ -166,11 +172,11 @@ func SSHClient(ctx context.Context, run sysrun.Runner, host string) *check.Repor
 	case pos > 0:
 		rep.Add(check.Result{ID: "SSH-CLIENT-KEX-PREFERRED", Title: "Effective KexAlgorithms prefer PQ", Status: check.Warn,
 			Detail: "PQ is allowed but first is " + first + " (the first PQ method is #" + strconv.Itoa(pos+1) + " of " + strconv.Itoa(len(eff)) + ")",
-			Fix:    kexFix(best, false)})
+			Fix:    kexFix(best, false, isMac(ctx, run))})
 		rep.Posture = check.PosturePartial
 	default:
 		rep.Add(check.Result{ID: "SSH-CLIENT-KEX-PREFERRED", Title: "Effective KexAlgorithms prefer PQ", Status: check.Fail,
-			Detail: "configuration excludes every PQ hybrid", Fix: kexFix(best, true)})
+			Detail: "configuration excludes every PQ hybrid", Fix: kexFix(best, true, isMac(ctx, run))})
 		rep.Posture = check.PostureClassical
 	}
 
@@ -287,7 +293,7 @@ func Versions(ctx context.Context, run sysrun.Runner) *check.Report {
 				r.Status = check.Pass
 				r.Detail += ": ML-KEM-768 in WireGuard handshakes (peers must also be >= 1.106.3)"
 			} else {
-				r.Status, r.Fix = check.Warn, "Upgrade to Tailscale >= 1.106.3 (1.106.0 to 1.106.2 were test releases) for hybrid PQ handshakes; 1.106.4 adds the status label that `pqprobe local` reads."
+				r.Status, r.Fix = check.Warn, "Upgrade to Tailscale >= 1.106.3 (1.106.0 to 1.106.2 were test releases) for hybrid PQ handshakes; 1.106.4 adds the per-peer protocol label that `pqprobe local` reads, and 1.106.6 keeps it after a session ends."
 			}
 			rep.Add(r)
 		}
@@ -318,10 +324,13 @@ func Versions(ctx context.Context, run sysrun.Runner) *check.Report {
 	return rep
 }
 
-// Tailscale reads the hybrid-PQ handshake label (experimental: the Protocol
-// value comes from the v1.106.4 changelog entry of 2026-12-03 and has not been
-// checked against a live node). On macOS the CLI inside the app bundle is used
-// when `tailscale` is not on PATH.
+// Tailscale reads each peer's WireGuard protocol label from `tailscale status
+// --json`: LastProtocol (1.106.6 and later, kept after a session ends), else
+// Protocol (1.106.4 and later, set only while a session is up), the order
+// `tailscale status` itself uses; wg-v1-ts-pqh-v1 is the ML-KEM-768 hybrid.
+// The names follow Tailscale's ipn/ipnstate package (experimental: not yet
+// read from a live node with a hybrid session). On macOS the CLI inside the
+// app bundle is used when `tailscale` is not on PATH.
 func Tailscale(ctx context.Context, run sysrun.Runner) *check.Report {
 	rep := check.New("tailscale", "tailscale status --json")
 	out, exit, err := tailscaleCLI(ctx, run, "status", "--json")
@@ -370,7 +379,7 @@ func Tailscale(ctx context.Context, run sysrun.Runner) *check.Report {
 			Detail: d + offlineNote, Fix: "Tailscale >= 1.106.3 on both ends of each connection.", Evidence: check.EvidenceObserved})
 	default:
 		rep.Add(check.Result{ID: "TS-PROTOCOL", Title: "Tailscale hybrid-PQ handshakes (experimental)", Status: check.Info,
-			Detail: "no Protocol label found on an online peer; the label needs Tailscale >= 1.106.4 and an active peer connection (field named in the 1.106.4 changelog, not yet checked against a live node)" + offlineNote})
+			Detail: "no WireGuard protocol label on an online peer: Protocol is set while a session is up (Tailscale >= 1.106.4) and LastProtocol keeps the last one (>= 1.106.6); a peer with no session since tailscaled started has neither" + offlineNote})
 	}
 	return rep
 }
@@ -384,6 +393,17 @@ const maxNamedPeers = 10
 // "Online": false is counted apart and not rated, since its label is not
 // current. A Protocol value elsewhere in the document is counted without a
 // name.
+// peerProtocol is a peer's WireGuard protocol label: LastProtocol, which
+// outlives the session, else Protocol, the current session's.
+func peerProtocol(p map[string]any) string {
+	for _, k := range []string{"LastProtocol", "Protocol"} {
+		if v, ok := p[k].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func tailscaleProtocols(doc any) (hybrid, other int, classical []string, offline int) {
 	named := false
 	if m, ok := doc.(map[string]any); ok {
@@ -398,8 +418,8 @@ func tailscaleProtocols(doc any) (hybrid, other int, classical []string, offline
 				if !ok {
 					continue
 				}
-				proto, ok := p["Protocol"].(string)
-				if !ok || proto == "" {
+				proto := peerProtocol(p)
+				if proto == "" {
 					continue
 				}
 				named = true

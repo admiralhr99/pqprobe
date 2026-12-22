@@ -126,7 +126,7 @@ pqprobe --require hybrid --format html -o report.html scan -i targets.txt
 - QUIC: `TLS-QUIC-PQ` stops at the server's Initial ServerHello (evidence `server_key_share` or `hello_retry_request`, not a verified Finished), probes the target's own port number over UDP, QUIC v1 only, and is not run through a proxy.
 - STARTTLS: checked against a few public SMTP, IMAP, POP3, FTP and PostgreSQL servers ([docs/tls.md](docs/tls.md#starttls)), and on every CI run against real Postfix, PostgreSQL and xrdp daemons with TLS enabled.
 - `wireguard live` needs root. Rotation is covered by tests and the lab ([docs/wireguard.md](docs/wireguard.md)); the NetBird status check has not met a live NetBird node.
-- The Tailscale check reads the `Protocol` label that Tailscale's 1.106.4 changelog names; it has not been checked against a live node, and Headscale is not checked.
+- The Tailscale check reads each peer's `LastProtocol` (1.106.6+) or `Protocol` (1.106.4+) from `tailscale status --json`, as Tailscale's source names them; it has not been run against a live node with a hybrid session, and Headscale is not checked.
 - Nothing here validates the *strength* of an implementation, only the negotiated algorithms.
 - Not a cryptographic inventory: no DTLS probe and only a first-flight QUIC probe (both run their own TLS 1.3 handshakes), no firmware or hardware roots of trust, no crypto inside applications, containers or binaries, no Certificate Transparency.
 - TLS 1.2 has no standardized hybrid key exchange (RFC 10024 defines the hybrids for TLS 1.3), so a server whose highest version is TLS 1.2 or older is classical whatever its cipher suites (shown by a completed TLS 1.2 handshake or a ServerHello naming the older version).

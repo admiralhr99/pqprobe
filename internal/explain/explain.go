@@ -190,14 +190,14 @@ var catalog = []Entry{
 		"pq needs every PSK peer tied: named by a rosenpass process (or covered by an rp device or a rosenpass entry without a peer key), or reported by NetBird with Rosenpass active. A peer NetBird reports without Rosenpass, a peer no process names, or a process whose targets cannot be read leaves the posture partial.",
 		Fix: "Install and start Rosenpass for this interface (or netbird up --enable-rosenpass) for PSK rotation.",
 		Notes: "Read with pgrep -x, /proc/<pid>/cmdline (or ps -o args=), the rosenpass config file and netbird status --json; needs root to read other users' processes and configs. " +
-			"A tie shows the process is set up for the interface, not that the PSK values come from it. The NetBird JSON field names come from NetBird's client/status source and have not been checked against a live node."},
+			"A tie shows the process is set up for the interface, not that the PSK values come from it. The NetBird JSON field names match the json tags in NetBird's client/status source; they have not been read from a live node."},
 	{ID: "WG-NETBIRD-PEER", Why: "NetBird's own per-peer report of whether Rosenpass is active for the connection. In permissive mode a peer whose other side does not run Rosenpass falls back to plain WireGuard, with no PSK.",
 		Fix:   "netbird up --enable-rosenpass on both ends; leave out --rosenpass-permissive once every peer supports it.",
-		Notes: "Read from the quantumResistance field of netbird status --json, matched to the interface's peers by WireGuard public key; not checked against a live node."},
+		Notes: "Read from the quantumResistance field of netbird status --json, matched to the interface's peers by WireGuard public key. The field names match NetBird's client/status source; not yet read from a live node."},
 	{ID: "TS-PROTOCOL", Why: "Tailscale 1.106.3 and later add an ephemeral ML-KEM-768 step to the WireGuard operations of their own handshake (Tailscale calls it a protocol change; standard WireGuard is unchanged) between nodes that both run it, and fall back to the standard WireGuard handshake when either node is older. It covers key exchange only: authentication stays classical.",
 		Fix: "Upgrade all nodes to 1.106.3 or later.",
-		Notes: "Tailscale's changelog says 1.106.4 (2026-12-03) shows a hybrid-pq label in tailscale status --verbose and reports a Protocol value of wg-v1-ts-pqh-v1 in tailscale status --json, which is what this check reads. " +
-			"Only a summary of the changelog was read, and the field has NOT been checked against a live node: no node running 1.106.4 or later was available. Whether an idle peer reports the value is not known."},
+		Notes: "Reads each peer's LastProtocol from tailscale status --json (1.106.6 and later, kept after the session ends), else Protocol (1.106.4 and later, set only while a session is up), the order tailscale status itself uses. wg-v1-ts-pqh-v1 is the hybrid and wg-v1 the standard handshake; tailscale status --verbose shows the hybrid as hybrid-pq. " +
+			"The field names and values match Tailscale's ipn/ipnstate source; they have not been read from a live node with a hybrid session. Offline peers are not rated, and a peer with no session since tailscaled started has no label."},
 	{ID: "LOCAL-OPENSSH", Why: "Local client version decides which PQ KEX it can offer.", Fix: "OpenSSH 10.0+ for mlkem768x25519; macOS ships its own OpenSSH, see SSH-CLIENT-KEX-SUPPORT."},
 	{ID: "LOCAL-OPENSSL", Why: "OpenSSL 3.5 added ML-KEM and the hybrid TLS groups.",
 		Fix:   "OpenSSL 3.5 or later. macOS: brew install openssl@3, then run it by its full path or put its bin directory before /usr/bin in PATH (the system openssl is LibreSSL).",
@@ -214,7 +214,8 @@ var catalog = []Entry{
 		Fix: "Put a hybrid first in the KexAlgorithms line that applies to the host:\n    KexAlgorithms mlkem768x25519-sha256,<the methods you already list>\n" +
 			"To keep the build's default list and only move the hybrid to the front, use the ^ form:\n    KexAlgorithms ^mlkem768x25519-sha256\n" +
 			"ssh uses the first KexAlgorithms value it finds, so edit the existing line instead of adding another one below it.\n" +
-			"Find the line: grep -n -i kexalgorithms ~/.ssh/config /etc/ssh/ssh_config /etc/ssh/ssh_config.d/* 2>/dev/null\n" +
+			"Find the line: grep -n -i kexalgorithms ~/.ssh/config /etc/ssh/ssh_config /etc/ssh/ssh_config.d/* /etc/ssh/crypto.conf 2>/dev/null\n" +
+			"macOS: /etc/ssh/ssh_config.d/100-macos.conf includes /etc/ssh/crypto.conf, whose KexAlgorithms ^ line puts a classical method first; put KexAlgorithms ^mlkem768x25519-sha256 at the top of ~/.ssh/config, which ssh reads first.\n" +
 			"Check the result: ssh -G <host> | grep -i '^kexalgorithms'",
 		Notes: "Read from ssh -G <host>, which prints the effective list after ~/.ssh/config and the system configuration. It shows the client's preference only: against a server without a hybrid the exchange is still classical (check the server with pqprobe ssh <host>). " +
 			"Without --ssh-host the placeholder host pqprobe.invalid is used, so Host blocks written for real hosts do not apply. OpenSSH 10.1 and later also print a warning at connect time when the negotiated exchange is not post-quantum. A missing kexalgorithms line in the output gives unknown, never a failure."},
