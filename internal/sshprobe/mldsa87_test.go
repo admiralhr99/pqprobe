@@ -123,11 +123,11 @@ func TestVerifyHostSignatureMLDSAP384(t *testing.T) {
 	}
 }
 
-// Against an OpenSSH built from the development tree (PQPROBE_SSHD and
-// PQPROBE_SSHKEYGEN): an ssh-mldsa87-p384 host key made by ssh-keygen.
-// Releases up to 10.6p2 cannot make the key, and the test skips.
-func TestOracleMLDSAP384HostKey(t *testing.T) {
-	sshd, keygen := oracleTools(t)
+// oracleMLDSAP384 runs against an OpenSSH built from the development tree
+// (PQPROBE_SSHD and PQPROBE_SSHKEYGEN): an ssh-mldsa87-p384 host key made by
+// ssh-keygen. Releases up to 10.6p2 cannot make the key, so it is a subtest
+// of TestOracleMLDSAHostKey and skips there.
+func oracleMLDSAP384(t *testing.T, sshd, keygen string) {
 	key := filepath.Join(t.TempDir(), "ssh_host_mldsa87_p384_key")
 	if out, err := exec.Command(keygen, "-q", "-t", "mldsa87-p384", "-N", "", "-f", key).CombinedOutput(); err != nil {
 		t.Skipf("this ssh-keygen cannot make ssh-mldsa87-p384 keys: %v %s", err, out)

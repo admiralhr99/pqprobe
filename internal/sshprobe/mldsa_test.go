@@ -33,6 +33,7 @@ func TestMLDSAEd25519RejectsBadLengths(t *testing.T) {
 // first and verifies OpenSSH's composite signature over the exchange hash.
 func TestOracleMLDSAHostKey(t *testing.T) {
 	sshd, keygen := oracleTools(t)
+	t.Run("ssh-mldsa87-p384", func(t *testing.T) { oracleMLDSAP384(t, sshd, keygen) })
 	key := filepath.Join(t.TempDir(), "ssh_host_mldsa44_ed25519_key")
 	if out, err := exec.Command(keygen, "-q", "-t", "mldsa44-ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
 		t.Skipf("this ssh-keygen cannot make ML-DSA keys: %v %s", err, out)
