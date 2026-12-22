@@ -29,6 +29,7 @@ import (
 	"github.com/admiralhr99/pqprobe/internal/starttls"
 	"github.com/admiralhr99/pqprobe/internal/sysrun"
 	"github.com/admiralhr99/pqprobe/internal/tlsprobe"
+	"github.com/admiralhr99/pqprobe/internal/update"
 	"github.com/admiralhr99/pqprobe/internal/wgcheck"
 )
 
@@ -130,6 +131,8 @@ type app struct {
 	stdin    io.Reader // -i - and --nmap -: os.Stdin
 	errw     io.Writer // notices that are not log lines: os.Stderr
 	logOut   io.Writer // log lines: os.Stderr; nil in tests, which keep a.log as it is
+	// updateHook adjusts the update's options (tests point it at a fake server).
+	updateHook func(*update.Options)
 }
 
 // Execute runs the CLI and returns the process exit code.
@@ -148,6 +151,7 @@ func Execute(version string) int {
 
 	root := a.rootCmd()
 	root.SilenceUsage, root.SilenceErrors = true, true
+	root.SetArgs(normalizeArgs(os.Args[1:]))
 	if err := root.ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return ExitError
@@ -202,7 +206,7 @@ active, or a --require could not be decided).`,
 		}
 		return nil
 	}
-	root.AddCommand(a.tlsCmd(), a.sshCmd(), a.scanCmd(), a.wgCmd(), a.localCmd(), a.explainCmd())
+	root.AddCommand(a.tlsCmd(), a.sshCmd(), a.scanCmd(), a.wgCmd(), a.localCmd(), a.explainCmd(), a.updateCmd())
 	return root
 }
 

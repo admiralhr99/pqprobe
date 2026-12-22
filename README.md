@@ -45,6 +45,17 @@ gh attestation verify pqprobe_<version>_linux_amd64.tar.gz -R admiralhr99/pqprob
 
 pqprobe is developed on macOS and Linux, and CI runs the test suite on Windows too. The Windows build runs the network probes (`tls`, `ssh`, `scan`) and `explain`; `wireguard live` and `local` call Unix tools and were not tested there.
 
+
+### Updating
+
+```
+pqprobe update            # or: pqprobe -update
+pqprobe update --check    # only report whether a newer release exists
+pqprobe update --attest   # also verify the build provenance (needs the GitHub CLI)
+```
+
+`update` replaces the running binary with the latest release for its platform. The archive must match the release's `SHA256SUMS` and GitHub's asset digest, and the new binary must run and print the release's version before it replaces the old one; on Windows the old one is kept as `pqprobe.exe.old`. `--attest` also runs `gh attestation verify` on the archive. `--force` reinstalls the same version or replaces a development build. `GITHUB_TOKEN` or `GH_TOKEN`, when set, goes to the GitHub API only (for its rate limit); `HTTPS_PROXY`, `--socks5` and `ALL_PROXY` are honoured. A binary in a directory you cannot write to, such as `/usr/local/bin`, needs `sudo pqprobe update`. Versions up to v0.9.0 have no `update` command: install a newer release once by hand.
+
 ## Quick start
 
 ```
@@ -70,6 +81,7 @@ pqprobe explain TLS-MODE                        # what a result means and how to
 | `pqprobe wireguard live [iface\|all] [--watch 150s]` | Running interfaces via `wg show dump`: PSK active per peer, handshake age, PSK **rotation** by hashing PSK samples, and the rosenpass process or NetBird agent that feeds the interface (command line, config, `netbird status`) | root, `wg` |
 | `pqprobe local [--ssh-host H] [--sshd]` | Local `ssh` client: PQ KEX support and the effective `KexAlgorithms` order (`ssh -G`), PQ key types; OpenSSH / OpenSSL / Go / Tailscale versions against the releases that enable PQ; Tailscale hybrid handshakes per peer (experimental). With `--sshd`: the SSH server's effective configuration (`sshd -T`). macOS-aware fixes ([docs/local.md](docs/local.md)) | local tools (`--sshd`: usually root) |
 | `pqprobe explain [ID]` | What a result ID means, how to fix it (nginx, Go, OpenSSL, sshd snippets) and what the check cannot tell; no ID lists them all | none |
+| `pqprobe update [--check] [--attest] [--force]` | Replace the binary with the latest release for this platform (also `pqprobe -update`): checksum-verified, and the new binary must run before it replaces the old one ([Updating](#updating)) | network |
 
 Global flags (every command accepts them): `--format text|json|jsonl|csv|html|cbom|sarif` (`--json` is an alias for `--format json`), `--cbom-version 1.7|1.6`, `--sarif-file FILE`, `-o FILE`, `--fail-on classical|partial|unknown|none`, `--policy default|cnsa`, `--timeout` (per connection attempt, dial and handshake included; 8 s, 15 s for STARTTLS targets), `--socks5 host:port` (or `ALL_PROXY`), `--color auto|always|never` (the text report is coloured on a terminal; `NO_COLOR` turns it off), `-v`.
 Probe flags:
