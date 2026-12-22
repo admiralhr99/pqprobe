@@ -56,7 +56,7 @@ func (o opts) format() (string, error) {
 		if o.formatFlag != "" && f != formatJSON {
 			return "", fmt.Errorf("--json means --format json and conflicts with --format %s", f)
 		}
-		return formatJSON, nil
+		f = formatJSON
 	}
 	switch strings.TrimSpace(o.cbomVersion) {
 	case "", cbomSpec17:

@@ -334,3 +334,11 @@ func TestApplyControlFailureDemotesASTARTTLSRefusal(t *testing.T) {
 	}
 	present(t, rep, map[string]check.Status{"TLS-STARTTLS": check.Unknown, "TLS-REQUIRE": check.Unknown})
 }
+
+func TestEverySTARTTLSProtocolHasFix(t *testing.T) {
+	for _, p := range starttls.Protocols() {
+		if startTLSFix[p] == "" {
+			t.Errorf("startTLSFix[%q] is empty", p)
+		}
+	}
+}

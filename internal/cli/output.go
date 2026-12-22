@@ -29,7 +29,11 @@ type Summary struct {
 	Require   *RequireSummary `json:"require,omitempty"`
 }
 
-// RequireSummary counts the TLS-REQUIRE verdicts of a scan.
+// requireIDs are the result IDs of the --require gates. The exit code, the
+// summaries and the HTML report all read this list.
+var requireIDs = []string{"TLS-REQUIRE", "SSH-REQUIRE"}
+
+// RequireSummary counts the --require verdicts of a scan (requireIDs).
 type RequireSummary struct {
 	Pass    int `json:"pass"`
 	Fail    int `json:"fail"`
@@ -49,17 +53,19 @@ func summarize(reps []*check.Report) Summary {
 		default:
 			s.Unknown++
 		}
-		if req := r.Find("TLS-REQUIRE"); req != nil {
-			if s.Require == nil {
-				s.Require = &RequireSummary{}
-			}
-			switch req.Status {
-			case check.Pass:
-				s.Require.Pass++
-			case check.Fail:
-				s.Require.Fail++
-			default:
-				s.Require.Unknown++
+		for _, id := range requireIDs {
+			if req := r.Find(id); req != nil {
+				if s.Require == nil {
+					s.Require = &RequireSummary{}
+				}
+				switch req.Status {
+				case check.Pass:
+					s.Require.Pass++
+				case check.Fail:
+					s.Require.Fail++
+				default:
+					s.Require.Unknown++
+				}
 			}
 		}
 	}

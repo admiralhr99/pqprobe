@@ -56,7 +56,7 @@ func exitFor(reports []*check.Report, failOn string) int {
 		if r.Posture == check.PostureUnknown {
 			unknown = true
 		}
-		for _, id := range []string{"TLS-REQUIRE", "SSH-REQUIRE"} {
+		for _, id := range requireIDs {
 			if req := r.Find(id); req != nil {
 				switch req.Status {
 				case check.Fail:
@@ -213,8 +213,12 @@ active, or a --require could not be decided).`,
 // validate checks the flags that a long scan would otherwise trip over at its
 // end, or never notice: it runs before anything is probed.
 func (a *app) validate(cmd *cobra.Command) error {
-	if _, err := a.o.format(); err != nil {
+	format, err := a.o.format()
+	if err != nil {
 		return err
+	}
+	if a.o.sarifFile != "" && format != formatSARIF {
+		return fmt.Errorf("--sarif-file needs --format sarif")
 	}
 	if _, err := parseColor(a.o.color); err != nil {
 		return err
@@ -270,8 +274,6 @@ func (a *app) emit() error {
 	}
 	if format == formatSARIF {
 		a.anchorSARIF()
-	} else if a.o.sarifFile != "" {
-		return fmt.Errorf("--sarif-file needs --format sarif")
 	}
 	p := palette{on: format == formatText && a.colorOn()}
 	err = writeOutput(a.o.output, a.out, func(w io.Writer) error {
@@ -484,12 +486,12 @@ func (a *app) scanCmd() *cobra.Command {
 		Use:   "scan [target]...",
 		Short: "Scan TLS, STARTTLS and SSH targets from arguments, a file or an Nmap XML",
 		Long: `Scan a mix of targets. A target is host[:port[:service]], [v6]:port[:service] or
-a URL (https://, ssh://, smtp://, imap://, pop3://, ftp://, postgres://).
+a URL (https://, ssh://, smtp://, imap://, pop3://, ftp://, postgres://, rdp://).
 
 service is tls, ssh, or a STARTTLS protocol (` + protocolList() + `); the names
 imaps, pop3s, smtps, ftps and ldaps mean TLS from the first byte on their usual
-ports. Without a service the port decides: 22 is ssh; 25, 587, 143, 110, 21 and
-5432 are their STARTTLS protocol; anything else is TLS.
+ports. Without a service the port decides: 22 is ssh; 25, 587, 143, 110, 21,
+5432 and 3389 are their STARTTLS protocol; anything else is TLS.
 
 -i reads one target per line, optionally followed by the server name to send as
 SNI (space, tab or comma separated; "#" starts a comment). --nmap reads the XML

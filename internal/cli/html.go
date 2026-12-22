@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -173,7 +174,7 @@ func buildDoc(version string, generated time.Time, reps []*check.Report, verbose
 			if res.Raw != "" && (verbose || res.Status == check.Unknown || res.Status == check.Fail) {
 				row.Raw = res.Raw
 			}
-			if res.ID == "TLS-REQUIRE" {
+			if slices.Contains(requireIDs, res.ID) {
 				hr.Require = statusOf(res.Status).Label
 			}
 			hr.Results = append(hr.Results, row)

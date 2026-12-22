@@ -268,6 +268,10 @@ func TestUpdateRefusals(t *testing.T) {
 			nf := newRelease(t, "v0.10.0", "NEW v0.8.0")
 			f.files, f.digests = nf.files, nf.digests
 		}, "not v0.10.0"},
+		{"the new binary reports a prerelease with the tag as a prefix", func(f *fakeRelease, _ *Options) {
+			nf := newRelease(t, "v0.10.0", "NEW v0.10.0-rc1")
+			f.files, f.digests = nf.files, nf.digests
+		}, "not v0.10.0"},
 		{"provenance fails with --attest", func(_ *fakeRelease, o *Options) { o.Attest = true }, "build provenance"},
 		{"redirect to plain HTTP", func(f *fakeRelease, _ *Options) { f.redirect = "http://127.0.0.1:1/x" }, "not HTTPS"},
 	} {
@@ -373,6 +377,9 @@ func TestCompare(t *testing.T) {
 		{"v0.9.0", "v0.9", 0, false},
 		{"v0.9.0", "v01.0.0", 0, false},
 		{"v0.9.0+meta", "v0.9.0", 0, true},
+		{"v1.0.0-rc.10", "v1.0.0-rc.2", 1, true},
+		{"v1.0.0-alpha.1", "v1.0.0-alpha.beta", -1, true},
+		{"v1.0.0-alpha.1", "v1.0.0-alpha", 1, true},
 	} {
 		got, ok := Compare(c.a, c.b)
 		if got != c.want || ok != c.ok {
