@@ -216,9 +216,9 @@ func Live(ctx context.Context, run sysrun.Runner, o LiveOptions) *check.Report {
 					"is not visible here: Rosenpass, NetBird's agent and a script that runs `wg set` look the same", n, o.Watch)
 			} else {
 				rot.Status, rot.Detail = check.Info, fmt.Sprintf("PSK unchanged during the %s watch (static, or the rotation interval was not reached; "+
-					"Rosenpass rotates about every 2 minutes)", o.Watch)
+					"Rosenpass and NetBird's ML-KEM exchange rotate about every 2 minutes)", o.Watch)
 				if p.Handshake.IsZero() || o.Now().Sub(p.Handshake) > 3*time.Minute {
-					rot.Detail += "; this peer has no recent handshake, and Rosenpass exchanges keys only with a peer it can reach, so bring the peer up and watch again"
+					rot.Detail += "; this peer has no recent handshake, and a PSK exchange such as Rosenpass or NetBird's runs only with a peer it can reach, so bring the peer up and watch again"
 				}
 			}
 			rep.Add(rot)

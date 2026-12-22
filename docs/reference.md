@@ -41,6 +41,6 @@
 - [NCSC: cryptographic agility as part of your PQC migration](https://www.ncsc.gov.uk/blogs/cryptographic-agility-part-of-your-pqc-migration)
 - [Cloudflare PQC support matrix](https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-support/)
 - [Tailscale changelog](https://tailscale.com/changelog) (1.106.3, 1.106.4 and 1.106.6), [Tailscale: post-quantum key exchange](https://tailscale.com/blog/pqc-key-exchange) and the [ipn/ipnstate source](https://github.com/tailscale/tailscale/blob/main/ipn/ipnstate/ipnstate.go) (`Protocol`, `LastProtocol`)
-- [Rosenpass](https://rosenpass.eu) and [NetBird PR #1153](https://github.com/netbirdio/netbird/pull/1153)
+- [Rosenpass](https://rosenpass.eu), [NetBird PR #1153](https://github.com/netbirdio/netbird/pull/1153), [NetBird: post-quantum key exchange](https://docs.netbird.io/client/post-quantum-key-exchange) and the [client/status source](https://github.com/netbirdio/netbird/blob/main/client/status/status.go) (`mlkemEnabled`, `mlkemStrict`, `quantumResistance`)
 - [Let's Encrypt: crypto algorithms (2026-12-03)](https://letsencrypt.org/2026/12/03/crypto-algorithms)
 - [LibreSSL release notes](https://www.libressl.org/releases.html) and [JEP 527](https://openjdk.org/jeps/527)

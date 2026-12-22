@@ -22,10 +22,10 @@ type tie int
 
 const (
 	tieNone      tie = iota // no rosenpass, rp or netbird process on this host
-	tieDenied               // NetBird manages the peer and reports no Rosenpass for it
+	tieDenied               // NetBird manages the peer and reports no post-quantum PSK for it
 	tieElsewhere            // such processes run, but none names this peer or its interface
 	tieUnproven             // a process runs whose targets could not be read
-	tieLinked               // a process names this peer (or every peer of its interface), or NetBird reports Rosenpass for it
+	tieLinked               // a process names this peer (or every peer of its interface), or NetBird reports a post-quantum PSK for it
 )
 
 // feed is what the rosenpass and rp processes say about one interface.
@@ -41,14 +41,16 @@ type target struct{ iface, peer string }
 // pskSources is what pqprobe found about the processes that feed WireGuard
 // PSKs from a post-quantum key exchange: rosenpass (its command line or its
 // exchange-config file names interfaces and peers), rp (its dev option), and
-// the NetBird agent (`netbird status --json` lists its peers' WireGuard keys
-// and whether Rosenpass is active for each).
+// the NetBird agent (`netbird status --json` names its exchange, ML-KEM or
+// Rosenpass, and lists its peers' WireGuard keys with whether a post-quantum
+// PSK is established for each).
 type pskSources struct {
 	lookedUp bool             // pgrep could run
 	running  bool             // a rosenpass, rp or netbird process runs
 	feeds    map[string]*feed // interface -> what feeds it
 	open     []string         // processes whose targets could not be read
-	nbPeers  map[string]bool  // NetBird: peer WireGuard key -> Rosenpass active for it
+	nbPeers  map[string]bool  // NetBird: peer WireGuard key -> post-quantum PSK established for it
+	nbMech   string           // NetBird's exchange as netbird status names it, e.g. "ML-KEM permissive"
 	lines    []string         // what was found, for the report
 }
 
@@ -138,12 +140,12 @@ func findPSKSources(ctx context.Context, run sysrun.Runner, readFile func(string
 	}
 
 	if _, ok := pids("netbird"); ok {
-		peers, line, err := netbirdStatus(ctx, run)
+		peers, mech, line, err := netbirdStatus(ctx, run)
 		if err != nil {
 			s.open = append(s.open, "netbird")
-			s.lines = append(s.lines, "NetBird agent is running, but `netbird status --json` could not be read ("+err.Error()+"), so its Rosenpass setting is unknown")
+			s.lines = append(s.lines, "NetBird agent is running, but `netbird status --json` could not be read ("+err.Error()+"), so its post-quantum PSK setting is unknown")
 		} else {
-			s.nbPeers = peers
+			s.nbPeers, s.nbMech = peers, mech
 			s.lines = append(s.lines, line)
 		}
 	}
@@ -266,23 +268,30 @@ func configTargets(b []byte) []target {
 	return out
 }
 
-// netbirdStatus reads `netbird status --json`: each peer's WireGuard public
-// key and its quantumResistance flag (Rosenpass active for that peer). The
-// field names match the json tags of NetBird's client/status package
-// (quantumResistance, quantumResistancePermissive, peers.details[].publicKey);
-// they have not been read from a live node.
-func netbirdStatus(ctx context.Context, run sysrun.Runner) (map[string]bool, string, error) {
+// netbirdStatus reads `netbird status --json`: the agent's post-quantum PSK
+// exchange and, per peer, its WireGuard public key and whether a post-quantum
+// PSK is established for it. The field names follow the json tags of
+// NetBird's client/status package: quantumResistance and
+// quantumResistancePermissive (Rosenpass, the only exchange before 0.85),
+// mlkemEnabled and mlkemStrict (the built-in X25519 + ML-KEM-1024 exchange,
+// 0.85 and later), and peers.details[].publicKey and .quantumResistance (true
+// when that peer's tunnel has a PSK from either exchange). An older agent
+// leaves the mlkem fields out, which reads as ML-KEM off. Checked against the
+// NetBird 0.85 source; not yet read from a live node.
+func netbirdStatus(ctx context.Context, run sysrun.Runner) (map[string]bool, string, string, error) {
 	out, exit, err := run.Run(ctx, "netbird", "status", "--json")
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if exit != 0 {
-		return nil, "", fmt.Errorf("exit %d", exit)
+		return nil, "", "", fmt.Errorf("exit %d", exit)
 	}
 	var st struct {
-		QR         bool `json:"quantumResistance"`
-		Permissive bool `json:"quantumResistancePermissive"`
-		Peers      struct {
+		Rosenpass   bool `json:"quantumResistance"`
+		Permissive  bool `json:"quantumResistancePermissive"`
+		MLKEM       bool `json:"mlkemEnabled"`
+		MLKEMStrict bool `json:"mlkemStrict"`
+		Peers       struct {
 			Details []struct {
 				PubKey string `json:"publicKey"`
 				QR     bool   `json:"quantumResistance"`
@@ -290,7 +299,7 @@ func netbirdStatus(ctx context.Context, run sysrun.Runner) (map[string]bool, str
 		} `json:"peers"`
 	}
 	if err := json.Unmarshal(out, &st); err != nil {
-		return nil, "", fmt.Errorf("not the expected JSON: %v", err)
+		return nil, "", "", fmt.Errorf("not the expected JSON: %v", err)
 	}
 	peers := map[string]bool{}
 	on := 0
@@ -303,23 +312,73 @@ func netbirdStatus(ctx context.Context, run sysrun.Runner) (map[string]bool, str
 			on++
 		}
 	}
-	setting := "off"
-	if st.QR {
-		setting = "on"
-		if st.Permissive {
-			setting = "on (permissive: peers without it fall back to plain WireGuard)"
-		}
+	mech := netbirdMechanism(st.Rosenpass, st.Permissive, st.MLKEM, st.MLKEMStrict)
+	setting := mech
+	switch mech {
+	case "none":
+		setting = "off"
+	case "ML-KEM permissive", "Rosenpass permissive":
+		setting += " (peers without it fall back to plain WireGuard)"
 	}
-	return peers, fmt.Sprintf("NetBird agent: quantum resistance %s; %d of %d peers report Rosenpass active", setting, on, len(peers)), nil
+	if strings.HasPrefix(mech, "Rosenpass") {
+		setting += ", deprecated since NetBird 0.85 in favour of ML-KEM"
+	}
+	return peers, mech, fmt.Sprintf("NetBird agent: post-quantum PSK exchange %s; %d of %d peers report a post-quantum PSK", setting, on, len(peers)), nil
 }
+
+// netbirdMechanism names the agent's exchange the way `netbird status` does.
+// ML-KEM wins when both are set, as it does in the agent.
+func netbirdMechanism(rosenpass, permissive, mlkem, strict bool) string {
+	switch {
+	case mlkem && strict:
+		return "ML-KEM strict"
+	case mlkem:
+		return "ML-KEM permissive"
+	case rosenpass && !permissive:
+		return "Rosenpass strict"
+	case rosenpass:
+		return "Rosenpass permissive"
+	}
+	return "none"
+}
+
+// netbirdKind is the exchange behind NetBird's per-peer flag: ML-KEM or
+// Rosenpass.
+func netbirdKind(mech string) string {
+	if k, _, ok := strings.Cut(mech, " "); ok {
+		return k
+	}
+	return "exchange not reported"
+}
+
+// netbirdNoPSK says why NetBird reports no post-quantum PSK for a peer, for
+// the agent's mode.
+func netbirdNoPSK(mech string) string {
+	switch mech {
+	case "ML-KEM strict":
+		return "strict mode holds this peer's traffic until the exchange completes, so it has not finished or the other side does not run ML-KEM"
+	case "ML-KEM permissive":
+		return "the exchange has not converged yet, or the other side does not run ML-KEM, and permissive mode lets the connection run plain WireGuard"
+	case "Rosenpass strict":
+		return "the other side does not run Rosenpass, and without permissive mode the connection does not work"
+	case "Rosenpass permissive":
+		return "the other side does not run Rosenpass, and permissive mode let the connection fall back to plain WireGuard"
+	}
+	return "this agent runs no post-quantum PSK exchange, so the connection is plain WireGuard"
+}
+
+// netbirdFix is the fix on every NetBird peer warning.
+const netbirdFix = "On NetBird 0.85 or later, on both ends: netbird down, then netbird up --enable-pq-mlkem " +
+	"(or choose Post-Quantum Key Exchange under Settings > Clients in the dashboard); add --pq-mlkem-strict once every peer has it. " +
+	"Rosenpass (--enable-rosenpass) is deprecated."
 
 // peerTie rates how a PSK exchange on this host is tied to one peer.
 func (s pskSources) peerTie(p LivePeer) (tie, string) {
 	if qr, ok := s.nbPeers[p.PublicKey]; ok {
 		if qr {
-			return tieLinked, "NetBird reports Rosenpass active for " + p.label()
+			return tieLinked, "NetBird reports a post-quantum PSK (" + netbirdKind(s.nbMech) + ") for " + p.label()
 		}
-		return tieDenied, "NetBird reports no Rosenpass for " + p.label()
+		return tieDenied, "NetBird reports no post-quantum PSK for " + p.label()
 	}
 	if f := s.feeds[p.Iface]; f != nil {
 		if f.allPeers || f.peers[p.PublicKey] {
@@ -370,8 +429,8 @@ func (s pskSources) result() (check.Result, bool) {
 	return check.Result{ID: "WG-ROSENPASS", Title: "Rosenpass daemon or NetBird agent", Status: check.Info, Detail: d}, true
 }
 
-// netbirdPeerResults reports NetBird's per-peer Rosenpass state for the
-// peers of the inspected interfaces.
+// netbirdPeerResults reports, for the peers of the inspected interfaces,
+// whether NetBird has a post-quantum PSK for each.
 func (s pskSources) netbirdPeerResults(peers []LivePeer) []check.Result {
 	var out []check.Result
 	for _, p := range peers {
@@ -381,11 +440,10 @@ func (s pskSources) netbirdPeerResults(peers []LivePeer) []check.Result {
 		}
 		r := check.Result{ID: "WG-NETBIRD-PEER", Subject: p.label(), Title: "Peer " + p.label() + ": NetBird quantum resistance"}
 		if qr {
-			r.Status, r.Detail = check.Pass, "NetBird reports Rosenpass active for this peer"
+			r.Status, r.Detail = check.Pass, "NetBird reports a post-quantum PSK for this peer ("+netbirdKind(s.nbMech)+")"
 		} else {
-			r.Status, r.Detail = check.Warn, "NetBird reports no Rosenpass for this peer: the connection runs plain WireGuard "+
-				"(the other side does not run it, or permissive mode let the connection fall back)"
-			r.Fix = "Enable it on both ends: netbird up --enable-rosenpass (and leave out --rosenpass-permissive once every peer has it)."
+			r.Status, r.Detail = check.Warn, "NetBird reports no post-quantum PSK for this peer: "+netbirdNoPSK(s.nbMech)
+			r.Fix = netbirdFix
 		}
 		out = append(out, r)
 	}
