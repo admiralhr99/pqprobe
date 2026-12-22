@@ -415,6 +415,9 @@ func (a *app) run(ctx context.Context, ts []input.Target) error {
 	reps := make([]*check.Report, len(ts))
 	forEach(ctx, len(ts), a.o.concurrency, func(i int) {
 		reps[i] = a.probeTarget(ctx, d, ts[i])
+		if reps[i] != nil && ts[i].Line > 0 && a.o.inputFile != "" && a.o.inputFile != "-" {
+			reps[i].Origin = &check.Origin{File: a.o.inputFile, Line: ts[i].Line}
+		}
 	})
 	var all, tlsReps []*check.Report
 	for i, r := range reps {

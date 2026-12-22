@@ -155,15 +155,15 @@ func TestParseList(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Target{
-		{Host: "example.com", Port: 443, Service: "tls"},
-		{Host: "mail.example.com", Port: 25, Service: "smtp"},
-		{Host: "203.0.113.9", Port: 8443, Service: "tls", SNI: "pq.example.com"},
-		{Host: "203.0.113.10", Port: 443, Service: "tls", SNI: "front.example.com"},
-		{Host: "203.0.113.11", Port: 443, Service: "tls", SNI: "cdn.example.com"},
-		{Host: "web.example.com", Port: 443, Service: "tls"},
-		{Host: "2001:db8::1", Port: 443, Service: "tls", SNI: "v6.example.com"},
-		{Host: "db.example.com", Port: 5432, Service: "postgres", SNI: "db.example.com"},
-		{Host: "last.example.com", Port: 443, Service: "tls"},
+		{Host: "example.com", Port: 443, Service: "tls", Line: 3},
+		{Host: "mail.example.com", Port: 25, Service: "smtp", Line: 4},
+		{Host: "203.0.113.9", Port: 8443, Service: "tls", SNI: "pq.example.com", Line: 5},
+		{Host: "203.0.113.10", Port: 443, Service: "tls", SNI: "front.example.com", Line: 6},
+		{Host: "203.0.113.11", Port: 443, Service: "tls", SNI: "cdn.example.com", Line: 7},
+		{Host: "web.example.com", Port: 443, Service: "tls", Line: 8},
+		{Host: "2001:db8::1", Port: 443, Service: "tls", SNI: "v6.example.com", Line: 9},
+		{Host: "db.example.com", Port: 5432, Service: "postgres", SNI: "db.example.com", Line: 11},
+		{Host: "last.example.com", Port: 443, Service: "tls", Line: 13},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d targets, want %d: %+v", len(got), len(want), got)

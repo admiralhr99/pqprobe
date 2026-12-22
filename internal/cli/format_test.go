@@ -60,14 +60,14 @@ func sampleReports() []*check.Report {
 
 func TestParseFormat(t *testing.T) {
 	for in, want := range map[string]string{
-		"": "text", "text": "text", "JSON": "json", " csv ": "csv", "jsonl": "jsonl", "HTML": "html", "CBOM": "cbom",
+		"": "text", "text": "text", "JSON": "json", " csv ": "csv", "jsonl": "jsonl", "HTML": "html", "CBOM": "cbom", "SARIF": "sarif",
 	} {
 		got, err := parseFormat(in)
 		if err != nil || got != want {
 			t.Errorf("parseFormat(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"xml", "yaml", "json,csv", "md", "sarif"} {
+	for _, bad := range []string{"xml", "yaml", "json,csv", "md", "sarif2"} {
 		if _, err := parseFormat(bad); err == nil || !strings.Contains(err.Error(), "--format") {
 			t.Errorf("parseFormat(%q): %v", bad, err)
 		}

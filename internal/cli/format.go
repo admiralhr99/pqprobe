@@ -25,12 +25,13 @@ const (
 	formatCSV   = "csv"
 	formatHTML  = "html"
 	formatCBOM  = "cbom"
+	formatSARIF = "sarif"
 	// formatCBOM16 is --format cbom with --cbom-version 1.6; it is not a
 	// --format value of its own.
 	formatCBOM16 = "cbom-1.6"
 )
 
-const formatList = "text|json|jsonl|csv|html|cbom"
+const formatList = "text|json|jsonl|csv|html|cbom|sarif"
 
 // parseFormat validates --format; the empty string means text.
 func parseFormat(s string) (string, error) {
@@ -38,7 +39,7 @@ func parseFormat(s string) (string, error) {
 	switch f {
 	case "":
 		return formatText, nil
-	case formatText, formatJSON, formatJSONL, formatCSV, formatHTML, formatCBOM:
+	case formatText, formatJSON, formatJSONL, formatCSV, formatHTML, formatCBOM, formatSARIF:
 		return f, nil
 	}
 	return "", fmt.Errorf("unknown --format %q (use %s)", s, strings.ReplaceAll(formatList, "|", ", "))
@@ -159,6 +160,9 @@ func renderColor(w io.Writer, format, version string, reps []*check.Report, verb
 		return writeCBOM(w, version, cbomSpec17, reps)
 	case formatCBOM16:
 		return writeCBOM(w, version, cbomSpec16, reps)
+	case formatSARIF:
+		wd, _ := os.Getwd()
+		return writeSARIF(w, version, reps, wd)
 	case formatText, "":
 		writeText(w, reps, verbose, p)
 		return nil
