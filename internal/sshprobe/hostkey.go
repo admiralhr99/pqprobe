@@ -16,9 +16,11 @@ import (
 
 // verifiableHostKeyAlgs are the host-key signature algorithms pqprobe checks,
 // in the order it offers them: the server signs the exchange hash with the
-// first of these it has a key for. The post-quantum ML-DSA-44/Ed25519
-// composite comes first, so a server that has it proves it.
+// first of these it has a key for. The post-quantum composites come first,
+// so a server that has one proves it; ML-DSA-87/P-384 leads, as the CNSA 2.0
+// choice.
 var verifiableHostKeyAlgs = []string{
+	mldsaP384Name,
 	mldsaEd25519Name, mldsaEd25519NameExp,
 	"ssh-ed25519",
 	"ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
@@ -103,6 +105,19 @@ func verifyHostSignature(hostKey, sig, h []byte) (hostKeyInfo, sigCheck, error) 
 			return info, sigInvalid, fmt.Errorf("signature is %q, not a %s signature", info.Alg, keyType)
 		}
 		if err := verifyMLDSAEd25519(pk, h, sigData); err != nil {
+			return info, sigInvalid, fmt.Errorf("%s signature over the exchange hash: %w", keyType, err)
+		}
+		return info, sigVerified, nil
+
+	case keyType == mldsaP384Name:
+		pk := kr.string()
+		if !kr.done() || len(pk) <= mldsa87PublicKeySize {
+			return info, sigInvalid, errors.New(keyType + " host key blob is malformed")
+		}
+		if sigAlg != keyType {
+			return info, sigInvalid, fmt.Errorf("signature is %q, not a %s signature", info.Alg, keyType)
+		}
+		if err := verifyMLDSAP384(pk, h, sigData); err != nil {
 			return info, sigInvalid, fmt.Errorf("%s signature over the exchange hash: %w", keyType, err)
 		}
 		return info, sigVerified, nil

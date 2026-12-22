@@ -25,19 +25,35 @@ const (
 	compositeLabel  = "COMPSIG-MLDSA44-Ed25519-SHA512"
 )
 
+// OpenSSH's ML-DSA-87/ECDSA P-384 composite (ssh-mldsa-ecdsa.c, in the
+// development tree since 2026-12-05; no release has it yet). The key data is
+// the ML-DSA-87 public key followed by the P-384 point as an SSH string; the
+// signature is the ML-DSA-87 signature followed by r and s as mpints. Both
+// halves sign M' built with this label, and the ECDSA half hashes M' with
+// SHA-384.
+const (
+	mldsaP384Name        = "ssh-mldsa87-p384"
+	mldsa87PublicKeySize = 2592
+	mldsa87SignatureSize = 4627
+	compositeLabelP384   = "COMPSIG-MLDSA87-ECDSA-P384-SHA512"
+)
+
 func isMLDSAHostKey(name string) bool {
 	return name == mldsaEd25519Name || name == mldsaEd25519NameExp
 }
 
-// compositeMessage is M' of the composite scheme for an empty context:
+// compositeMessage is M' of the ML-DSA-44/Ed25519 composite.
+func compositeMessage(msg []byte) []byte { return compositeMessageFor(compositeLabel, msg) }
+
+// compositeMessageFor is M' of the composite scheme for an empty context:
 // prefix || label || len(ctx)=0 || SHA-512(message). Both component
 // signatures are made over M'; the ML-DSA one also carries the label as its
 // context string.
-func compositeMessage(msg []byte) []byte {
+func compositeMessageFor(label string, msg []byte) []byte {
 	h := sha512.Sum512(msg)
 	var b strings.Builder
 	b.WriteString(compositePrefix)
-	b.WriteString(compositeLabel)
+	b.WriteString(label)
 	b.WriteByte(0)
 	b.Write(h[:])
 	return []byte(b.String())
