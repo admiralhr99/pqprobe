@@ -345,3 +345,11 @@ func TestModpAndECDHShares(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSAOversizedSPI(t *testing.T) {
+	// Proposal length 8, SPI size 4 (8+4 > 8) must return an error, not panic.
+	bad := []byte{0, 0, 0, 8, 1, 1, 4, 0}
+	if _, err := parseSA(bad); err == nil {
+		t.Fatal("expected error for proposal SPI size exceeding proposal length")
+	}
+}

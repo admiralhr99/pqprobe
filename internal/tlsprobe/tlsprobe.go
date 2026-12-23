@@ -85,11 +85,11 @@ type outcome struct {
 	certReqVersion uint16
 }
 
-// acceptedBeforeCertCheck reports whether a TLS 1.2 handshake failed only
-// after the server selected TLS 1.2 and asked for a client certificate, which
-// pqprobe does not have (OpenVPN servers and other mutual-TLS services).
+// acceptedBeforeCertCheck reports whether a pre-TLS-1.3 handshake failed only
+// after the server selected TLS 1.0–1.2 and asked for a client certificate,
+// which pqprobe does not have (OpenVPN servers and other mutual-TLS services).
 func (oc outcome) acceptedBeforeCertCheck() bool {
-	return oc.state == nil && oc.certReq && oc.certReqVersion == tls.VersionTLS12
+	return oc.state == nil && oc.certReq && oc.certReqVersion >= tls.VersionTLS10 && oc.certReqVersion <= tls.VersionTLS12
 }
 
 func handshake(ctx context.Context, o Options, curves []tls.CurveID, minV, maxV uint16) outcome {

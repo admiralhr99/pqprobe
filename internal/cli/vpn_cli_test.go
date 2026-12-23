@@ -68,12 +68,45 @@ func TestIKERequireDrivesExit(t *testing.T) {
 }
 
 func TestIKEOverSOCKSIsRefused(t *testing.T) {
-	out, _, _, err := runApp(t, "ike", "--json", "--socks5", "127.0.0.1:1", "192.0.2.1")
+	out, _, a, err := runApp(t, "ike", "--json", "--socks5", "127.0.0.1:1", "--require", "hybrid", "192.0.2.1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, "SOCKS5 proxy") || !strings.Contains(out, `"status": "unknown"`) {
 		t.Fatalf("%s", out)
+	}
+	if got := exitFor(a.reports, "none"); got != ExitUnknown {
+		t.Fatalf("proxied ike with --require exited %d, want %d", got, ExitUnknown)
+	}
+}
+
+func TestOpenVPNLiveRequireOnEarlyReturn(t *testing.T) {
+	dir := t.TempDir()
+	noRemote := filepath.Join(dir, "server.conf")
+	if err := os.WriteFile(noRemote, []byte("tls-server\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, a, err := runApp(t, "openvpn", "--live", "--require", "hybrid", noRemote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := exitFor(a.reports, "none"); got != ExitUnknown {
+		t.Fatalf("live openvpn without remote exited %d, want %d", got, ExitUnknown)
+	}
+	// A profile whose tls-crypt key cannot be read: no probe, so unknown too.
+	badKey := filepath.Join(dir, "bad.ovpn")
+	if err := os.WriteFile(badKey, []byte("client\nremote 192.0.2.1\n<tls-crypt>\nnot a key\n</tls-crypt>\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, a, err = runApp(t, "openvpn", "--live", "--require", "cnsa2", badKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := exitFor(a.reports, "none"); got != ExitUnknown {
+		t.Fatalf("live openvpn with an unusable key exited %d, want %d", got, ExitUnknown)
+	}
+	if r := a.reports[len(a.reports)-1].Find("TLS-REQUIRE"); r == nil || r.Title != "Required: CNSA 2.0 (transitional)" {
+		t.Fatalf("title: %+v", r)
 	}
 }
 
@@ -86,5 +119,25 @@ func TestSessionResult(t *testing.T) {
 	st.Opened.Add(1)
 	if r := sessionResult(st, "udp", ""); r.Status != check.Pass || !strings.Contains(r.Detail, "1 of 3") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+func TestOpenVPNRequireNeedsLive(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "client.ovpn")
+	if err := os.WriteFile(conf, []byte("client\nremote vpn.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := runApp(t, "openvpn", "--require", "hybrid", conf); err == nil || !strings.Contains(err.Error(), "--live") {
+		t.Fatalf("--require without --live: %v", err)
+	}
+}
+
+func TestWeakPassMarksSASelected(t *testing.T) {
+	if !weakPass(check.Result{Status: check.Pass, Evidence: check.EvidenceSASelected}) {
+		t.Fatal("an IKE pass from the SA selection alone is a weak pass")
+	}
+	if weakPass(check.Result{Status: check.Pass, Evidence: check.EvidenceHandshake}) {
+		t.Fatal("a completed handshake is not a weak pass")
 	}
 }

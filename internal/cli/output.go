@@ -181,7 +181,7 @@ func weakPass(res check.Result) bool {
 		return false
 	}
 	switch res.Evidence {
-	case check.EvidenceKeyShare, check.EvidenceHRR, check.EvidenceAdvertised:
+	case check.EvidenceKeyShare, check.EvidenceHRR, check.EvidenceSASelected, check.EvidenceAdvertised:
 		return true
 	}
 	return false
