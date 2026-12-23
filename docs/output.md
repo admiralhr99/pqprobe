@@ -2,7 +2,7 @@
 
 # Targets and output
 
-**Targets.** `host[:port[:service]]`, `[v6]:port[:service]` or a URL (`https://`, `ssh://`, `smtp://`, `imap://`, `pop3://`, `ftp://`, `postgres://`, `rdp://`). `service` is `tls`, `ssh` or a STARTTLS protocol (`rdp` included). Without one the port decides: 22 is SSH; 25, 587, 143, 110, 21, 5432 and 3389 are their STARTTLS protocol; anything else is TLS. In `nmap -oX` input, `ms-wbt-server` is RDP.
+**Targets.** `host[:port[:service]]`, `[v6]:port[:service]` or a URL (`https://`, `ssh://`, `smtp://`, `imap://`, `pop3://`, `ftp://`, `postgres://`, `rdp://`, `openvpn://` (UDP), `openvpn+tcp://`, `ike://`). Services `openvpn`, `openvpn-tcp` and `ike` (also `isakmp`) are VPNs; without a service, port 1194 is `openvpn` and 500 and 4500 are `ike`. An OpenVPN report is a TLS report with `starttls` set to `openvpn`; an IKE report has the service `ike`, and its evidence can be `sa_selected` (the responder chose the transform in its IKE_SA_INIT response). `service` is `tls`, `ssh` or a STARTTLS protocol (`rdp` included). Without one the port decides: 22 is SSH; 25, 587, 143, 110, 21, 5432 and 3389 are their STARTTLS protocol; anything else is TLS. In `nmap -oX` input, `ms-wbt-server` is RDP.
 
 - `-i FILE` reads one target per line, optionally followed by the server name to send as SNI (space, tab or comma separated; `#` starts a comment; `-` is stdin).
 - `--nmap FILE` reads `nmap -oX` XML: every open TCP port whose service pqprobe can probe becomes a target; the ports it cannot probe are listed on stderr.

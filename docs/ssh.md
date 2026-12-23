@@ -19,3 +19,10 @@
 ## `--require cnsa2` (`SSH-REQUIRE`)
 
 A separate exchange with `mlkem1024nistp384-sha384`, offering only `ssh-mldsa87-p384`, `ecdsa-sha2-nistp384` and `ecdsa-sha2-nistp521`, so a server that also holds an Ed25519 key is judged on its CNSA key. It passes when the signature verifies (an ECDSA key is named as the transition's classical key), fails when the method or such a host key is not offered or the exchange is refused or does not verify, and is `unknown` without a clear answer. RSA host keys are not counted, because their size is not checked. Not every OpenSSH build offers `mlkem1024nistp384-sha384` (`ssh -Q kex`); a build of openssh-portable master against OpenSSL 3.0 did not. `--require hybrid` and `pq-only` are TLS-only, and `pqprobe ssh` refuses them.
+
+## `SSH-LEGACY-ALGS`
+
+Classical hygiene next to the post-quantum checks: SHA-1 key exchanges (`diffie-hellman-group14-sha1`, `diffie-hellman-group1-sha1`, `diffie-hellman-group-exchange-sha1`, the GSS-API SHA-1 groups), `ssh-rsa` and `ssh-dss` host keys (SHA-1 signatures), 3DES and other 64-bit block ciphers, single DES, RC4, and MD5, SHA-1 and RIPEMD-160 MACs in the server's KEXINIT. `warn` names each one with the list it is in and the `sshd_config` directives to subtract it from; `pass` when there are none. NIST IR 8547 (October 2026) disallows 112-bit symmetric algorithms after 2030 and SHA-1 in validated modules after 2030. Read from the advertised lists: a client that does not offer these never uses them. Advisory.
+
+The ML-DSA host-key names are not standardized yet (draft-ietf-sshm-composite-sigs is in progress), so they can still change; OpenSSH's `ssh-mldsa87-p384` is newer than `ssh-mldsa44-ed25519` and not yet in a release.
+

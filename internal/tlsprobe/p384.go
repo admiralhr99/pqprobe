@@ -54,7 +54,7 @@ func p384Result(one, chromeLike, p384First rawOutcome, t12 outcome, t12Ran, tls1
 	p384 := rawtls.GroupSecp384r1
 	acc13 := one.completed() && one.out.Group == p384
 	acc12 := t12Ran && t12.state != nil && t12.state.CurveID == tls.CurveP384
-	refused12 := t12Ran && t12.state == nil && rejected(t12.err)
+	refused12 := t12Ran && t12.state == nil && !t12.certReq && rejected(t12.err)
 
 	if tls12Only {
 		switch {

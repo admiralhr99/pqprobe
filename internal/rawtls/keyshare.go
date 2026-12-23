@@ -271,3 +271,32 @@ func newKeyShare(group uint16) (*keyShare, error) {
 	}
 	return nil, fmt.Errorf("%w: %s", ErrUnsupportedGroup, GroupName(group))
 }
+
+// ekOffset is where the ML-KEM encapsulation key starts in a client share of
+// group g (RFC 10024 layouts), or -1 for a group without one.
+func ekOffset(g uint16) int {
+	switch g {
+	case GroupMLKEM512, GroupMLKEM768, GroupMLKEM1024, GroupX25519MLKEM768:
+		return 0
+	case GroupSecp256r1MLKEM768:
+		return 65 // uncompressed P-256 point first
+	case GroupSecp384r1MLKEM1024:
+		return 97 // uncompressed P-384 point first
+	}
+	return -1
+}
+
+// invalidEK returns a probe-only copy of ks whose ML-KEM encapsulation key
+// has 4095 as its first 12-bit coefficient (ByteEncode12 packs it into the
+// first byte and the low four bits of the second). A share without ML-KEM is
+// returned unchanged.
+func invalidEK(ks *keyShare) *keyShare {
+	off := ekOffset(ks.group)
+	if off < 0 || len(ks.public) < off+2 {
+		return ks
+	}
+	pub := append([]byte(nil), ks.public...)
+	pub[off] = 0xff
+	pub[off+1] |= 0x0f
+	return probeOnlyShare(ks.group, pub)
+}

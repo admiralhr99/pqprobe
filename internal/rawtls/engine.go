@@ -187,6 +187,9 @@ func handshake(conn net.Conn, h Hello, o Options, out *Outcome) error {
 		if err != nil {
 			return err
 		}
+		if h.InvalidEncapsulationKey {
+			ks = invalidEK(ks)
+		}
 		shares = append(shares, ks)
 	}
 	var random [32]byte

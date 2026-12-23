@@ -63,14 +63,14 @@ func TestChainP256AppleV21(t *testing.T) {
 
 	// Issued before the cutoffs by a P-256 CA: flagged, no violation.
 	leafOld := mintCert(t, "a.example", elliptic.P256(), false, day("2026-11-01"), &oldP256)
-	res := chainP256(state(leafOld, oldP256))
+	res := chainP256(state(leafOld, oldP256), nil)
 	if res.Status != check.Warn || strings.Contains(res.Detail, "violation") {
 		t.Fatalf("old P-256 chain: %+v", res)
 	}
 
 	// A leaf signed by the P-256 CA after 2027-01-15 breaks Apple's rule.
 	leafNew := mintCert(t, "b.example", elliptic.P256(), false, day("2027-02-01"), &oldP256)
-	res = chainP256(state(leafNew, oldP256))
+	res = chainP256(state(leafNew, oldP256), nil)
 	if !strings.Contains(res.Detail, "leaf was signed on 2027-02-01 by the P-256 key of Old P-256 CA") {
 		t.Fatalf("leaf after the subscriber cutoff: %+v", res)
 	}
@@ -78,20 +78,20 @@ func TestChainP256AppleV21(t *testing.T) {
 	// The same date but a P-384 issuer: the P-256 CA higher up did not sign
 	// the leaf, so no subscriber violation (only the P-256 CA is flagged).
 	leafP384 := mintCert(t, "c.example", elliptic.P256(), false, day("2027-02-01"), &p384)
-	res = chainP256(state(leafP384, p384, oldP256))
+	res = chainP256(state(leafP384, p384, oldP256), nil)
 	if res.Status != check.Warn || strings.Contains(res.Detail, "leaf was signed") {
 		t.Fatalf("a P-384 issuer under a P-256 CA: %+v", res)
 	}
 
 	// A P-256 subordinate CA signed after 2026-12-10 breaks the sub-CA rule.
 	leaf := mintCert(t, "d.example", elliptic.P384(), false, day("2026-12-21"), &newP256)
-	res = chainP256(state(leaf, newP256))
+	res = chainP256(state(leaf, newP256), nil)
 	if !strings.Contains(res.Detail, "subordinate CA New P-256 CA was signed on 2026-12-20") || strings.Contains(res.Detail, "leaf was signed") {
 		t.Fatalf("new P-256 sub-CA: %+v", res)
 	}
 
 	// No P-256 anywhere: info.
-	if res = chainP256(state(mintCert(t, "e.example", elliptic.P384(), false, day("2027-02-01"), &root), root)); res.Status != check.Info {
+	if res = chainP256(state(mintCert(t, "e.example", elliptic.P384(), false, day("2027-02-01"), &root), root), nil); res.Status != check.Info {
 		t.Fatalf("P-384 chain: %+v", res)
 	}
 }

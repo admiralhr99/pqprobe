@@ -157,6 +157,11 @@ type Hello struct {
 	MaxRecordBytes int
 	// CompressCertAlgs advertises RFC 8879 certificate compression algorithms.
 	CompressCertAlgs []uint16
+	// InvalidEncapsulationKey sets the first coefficient of the ML-KEM
+	// encapsulation key in every share that has one to 4095, which is not
+	// below q, so the key fails the check of FIPS 203 section 7.2 that RFC
+	// 10024 requires servers to run. Such shares are probe-only.
+	InvalidEncapsulationKey bool
 }
 
 func (h *Hello) withDefaults() {

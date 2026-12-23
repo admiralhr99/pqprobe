@@ -298,6 +298,11 @@ func Versions(ctx context.Context, run sysrun.Runner) *check.Report {
 			rep.Add(r)
 		}
 	}
+	if out := openvpnVersion(ctx, run); out != nil {
+		if r, ok := openvpnResult(out); ok {
+			rep.Add(r)
+		}
+	}
 	for _, t := range []struct{ id, bin, arg string }{{"LOCAL-WG", "wg", "--version"}, {"LOCAL-ROSENPASS", "rosenpass", "--version"}} {
 		if out, exit, err := run.Run(ctx, t.bin, t.arg); !notFoundish(exit, err) && exit == 0 {
 			rep.Add(check.Result{ID: t.id, Title: t.bin, Status: check.Info, Detail: strings.TrimSpace(string(out))})

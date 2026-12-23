@@ -318,6 +318,7 @@ func cbomObserved(res check.Result) []string {
 	// status (a warning about a classical pick, an informational cert summary,
 	// or a pre-10.6 experimental host-key name).
 	inUse := (res.ID == "TLS-KEX-NEGOTIATED" && res.Status != check.Unknown) ||
+		(res.ID == "IKE-KE-NEGOTIATED" && res.Status != check.Unknown) ||
 		(res.ID == "TLS-CERT" && res.Status == check.Info) ||
 		(res.ID == "SSH-HOSTKEY-PQ" && res.Evidence == check.EvidenceHandshake)
 	if res.Status != check.Pass && !inUse {
@@ -353,6 +354,8 @@ func cbomObserved(res check.Result) []string {
 		if len(out) == 0 {
 			first(res.Detail)
 		}
+	case "IKE-KE-NEGOTIATED", "IKE-KE-HYBRID", "IKE-PURE-MLKEM":
+		out = append(out, ikeAlgs(res.Detail)...)
 	case "TLS-CERT":
 		if after, ok := strings.CutPrefix(res.Detail, tlsprobe.LeafKeyPrefix); ok {
 			first(after)
@@ -392,6 +395,8 @@ func cbomProtocol(service string) (typ, version string) {
 		return "tls", ""
 	case "ssh", "ssh-client", "sshd-config":
 		return "ssh", "2.0"
+	case "ike":
+		return "ike", "2.0"
 	}
 	return "other", ""
 }
@@ -653,4 +658,28 @@ func writeCBOM(w io.Writer, version, spec string, reps []*check.Report) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(doc)
+}
+
+// ikeNames maps IKEv2 key-exchange names to the names cbomClassify knows.
+var ikeNames = map[string]string{"curve25519": "x25519", "ecp256": "secp256r1", "ecp384": "secp384r1", "ecp521": "secp521r1"}
+
+// ikeAlgs reads the key-exchange methods an IKE result names ("KE ecp384",
+// "ADDKE1 ML-KEM-1024", "selected ML-KEM-768"). MODP groups are left out:
+// the CBOM has no classification for them.
+func ikeAlgs(detail string) []string {
+	var out []string
+	f := strings.Fields(detail)
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] != "KE" && !strings.HasPrefix(f[i], "ADDKE") && f[i] != "selected" {
+			continue
+		}
+		name := strings.TrimRight(f[i+1], ",;")
+		if n, ok := ikeNames[name]; ok {
+			name = n
+		}
+		if _, ok := cbomClassify(name); ok && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
