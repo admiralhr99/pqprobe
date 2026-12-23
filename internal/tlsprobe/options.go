@@ -87,6 +87,11 @@ type Options struct {
 	// postgres) before the TLS handshake; Probe wraps Dialer to do so.
 	StartTLS starttls.Protocol
 	Helo     string // EHLO name for StartTLS smtp; starttls.DefaultHelo when empty
+	// Tunnel names the protocol whose channel Dialer carries the TLS records
+	// in ("openvpn"); the caller supplies that Dialer. The report shows it in
+	// its starttls field, the server name is not checked against the
+	// certificate, and no UDP probe runs.
+	Tunnel string
 
 	Profile   Profile        // quick, standard (default) or thorough
 	PerTarget int            // concurrent handshakes against this target (default 8)
@@ -108,7 +113,7 @@ func (o Options) normalized() Options {
 	}
 	if o.PerTarget <= 0 {
 		o.PerTarget = defaultPerTarget
-		if o.StartTLS != "" {
+		if o.StartTLS != "" || o.Tunnel != "" {
 			o.PerTarget = defaultPerTargetStartTLS
 		}
 	}
@@ -148,7 +153,7 @@ func (o Options) sni() string {
 // directUDP reports whether Dialer is a direct *net.Dialer (not a SOCKS5 proxy
 // or STARTTLS wrapper), so UDP/QUIC probes will not bypass a configured proxy.
 func (o Options) directUDP() bool {
-	if o.StartTLS != "" {
+	if o.StartTLS != "" || o.Tunnel != "" {
 		return false
 	}
 	_, ok := o.Dialer.(*net.Dialer)

@@ -19,8 +19,11 @@ import (
 
 // Services other than the STARTTLS protocols, which are named by starttls.Protocol.
 const (
-	ServiceTLS = "tls" // TLS from the first byte
-	ServiceSSH = "ssh"
+	ServiceTLS        = "tls" // TLS from the first byte
+	ServiceSSH        = "ssh"
+	ServiceOpenVPN    = "openvpn"     // OpenVPN over UDP: TLS inside the control channel
+	ServiceOpenVPNTCP = "openvpn-tcp" // OpenVPN over TCP
+	ServiceIKE        = "ike"         // IKEv2 over UDP (500, or 4500 with the non-ESP marker)
 )
 
 // Target is one thing to scan.
@@ -70,8 +73,15 @@ func service(name string) (svc string, port int, ok bool) {
 	if p, ok := implicitTLS[name]; ok {
 		return ServiceTLS, p, true
 	}
-	if name == ServiceSSH {
+	switch name {
+	case ServiceSSH:
 		return ServiceSSH, 22, true
+	case ServiceOpenVPN, "openvpn-udp":
+		return ServiceOpenVPN, 1194, true
+	case ServiceOpenVPNTCP:
+		return ServiceOpenVPNTCP, 1194, true
+	case ServiceIKE, "ikev2", "isakmp", "ipsec":
+		return ServiceIKE, 500, true
 	}
 	if p, err := starttls.Parse(name); err == nil {
 		return string(p), p.DefaultPort(), true
@@ -81,8 +91,13 @@ func service(name string) (svc string, port int, ok bool) {
 
 // inferred is the service of a target that names none: the port decides.
 func inferred(port int) string {
-	if port == 22 {
+	switch port {
+	case 22:
 		return ServiceSSH
+	case 1194:
+		return ServiceOpenVPN
+	case 500, 4500:
+		return ServiceIKE
 	}
 	if p, ok := starttls.ForPort(port); ok {
 		return string(p)
@@ -113,12 +128,13 @@ func validHost(h string) error {
 // ParseTarget parses "host", "host:port", "host:port:service", "host:service",
 // "[v6]:port[:service]" and "scheme://host[:port][/path]".
 //
-// Services are tls (https), ssh, smtp, imap, pop3, ftp, postgres (postgresql)
-// and rdp; the STARTTLS protocols upgrade in-band, tls means TLS from the first
-// byte, and imaps, pop3s, smtps, ftps and ldaps are names for tls on their usual
-// ports. Without a service the port decides: 22 is ssh, 25 and 587 smtp, 143
-// imap, 110 pop3, 21 ftp, 5432 postgres, 3389 rdp, and everything else tls. Without a port the
-// service's default port is used, or 443.
+// Services are tls (https), ssh, smtp, imap, pop3, ftp, postgres (postgresql),
+// rdp, openvpn (UDP), openvpn-tcp and ike; the STARTTLS protocols upgrade
+// in-band, tls means TLS from the first byte, and imaps, pop3s, smtps, ftps and
+// ldaps are names for tls on their usual ports. Without a service the port
+// decides: 22 is ssh, 25 and 587 smtp, 143 imap, 110 pop3, 21 ftp, 5432
+// postgres, 3389 rdp, 1194 openvpn, 500 and 4500 ike, and everything else tls.
+// Without a port the service's default port is used, or 443.
 func ParseTarget(s string) (Target, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -164,7 +180,7 @@ func ParseTarget(s string) (Target, error) {
 	}
 	name, port, ok := service(svc)
 	if !ok {
-		return Target{}, fmt.Errorf("target %s: unknown service %s (use tls, ssh or one of %s)", quote(s), quote(svc), protocolNames())
+		return Target{}, fmt.Errorf("target %s: unknown service %s (use tls, ssh, openvpn, openvpn-tcp, ike or one of %s)", quote(s), quote(svc), protocolNames())
 	}
 	t.Service = name
 	if !explicitPort {
@@ -186,20 +202,25 @@ var urlServices = map[string]struct {
 	svc  string
 	port int
 }{
-	"https":      {ServiceTLS, 443},
-	"ssh":        {ServiceSSH, 22},
-	"smtp":       {string(starttls.SMTP), 25},
-	"imap":       {string(starttls.IMAP), 143},
-	"pop3":       {string(starttls.POP3), 110},
-	"ftp":        {string(starttls.FTP), 21},
-	"postgres":   {string(starttls.Postgres), 5432},
-	"postgresql": {string(starttls.Postgres), 5432},
-	"rdp":        {string(starttls.RDP), 3389},
-	"smtps":      {ServiceTLS, 465},
-	"imaps":      {ServiceTLS, 993},
-	"pop3s":      {ServiceTLS, 995},
-	"ftps":       {ServiceTLS, 990},
-	"ldaps":      {ServiceTLS, 636},
+	"https":       {ServiceTLS, 443},
+	"ssh":         {ServiceSSH, 22},
+	"smtp":        {string(starttls.SMTP), 25},
+	"imap":        {string(starttls.IMAP), 143},
+	"pop3":        {string(starttls.POP3), 110},
+	"ftp":         {string(starttls.FTP), 21},
+	"postgres":    {string(starttls.Postgres), 5432},
+	"postgresql":  {string(starttls.Postgres), 5432},
+	"rdp":         {string(starttls.RDP), 3389},
+	"smtps":       {ServiceTLS, 465},
+	"imaps":       {ServiceTLS, 993},
+	"pop3s":       {ServiceTLS, 995},
+	"ftps":        {ServiceTLS, 990},
+	"ldaps":       {ServiceTLS, 636},
+	"openvpn":     {ServiceOpenVPN, 1194},
+	"openvpn+udp": {ServiceOpenVPN, 1194},
+	"openvpn+tcp": {ServiceOpenVPNTCP, 1194},
+	"ike":         {ServiceIKE, 500},
+	"ikev2":       {ServiceIKE, 500},
 }
 
 // parseURL reads a target written as a URL, the way other tools list hosts.

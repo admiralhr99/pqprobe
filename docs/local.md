@@ -2,7 +2,7 @@
 
 # The local machine (`pqprobe local`)
 
-`pqprobe local` reads `ssh -Q kex`, `ssh -Q key`, `ssh -G <host>` and the versions of `ssh`, `openssl`, `go`, `tailscale`, `wg` and `rosenpass`. Without `--ssh-host` it uses the placeholder host `pqprobe.invalid`, so `Host` blocks written for real hosts do not apply.
+`pqprobe local` reads `ssh -Q kex`, `ssh -Q key`, `ssh -G <host>` and the versions of `ssh`, `openssl`, `go`, `tailscale`, `openvpn`, `wg` and `rosenpass`. `LOCAL-OPENVPN` rates OpenVPN by the TLS library `openvpn --version` names: OpenSSL 3.5+ gives its control channel `X25519MLKEM768` by default ([openvpn.md](openvpn.md)). Without `--ssh-host` it uses the placeholder host `pqprobe.invalid`, so `Host` blocks written for real hosts do not apply.
 
 - `SSH-CLIENT-KEX-PREFERRED` passes when the first effective `KexAlgorithms` entry is a PQ hybrid. If a classical method comes first it warns; if the configuration excludes every hybrid it fails; if `ssh -G` printed no `kexalgorithms` line it is `unknown`.
 - The fix names a method **this build supports** and uses the `^` form (`KexAlgorithms ^mlkem768x25519-sha256`), which moves the method to the front of the default list instead of replacing the list. ssh keeps the **first** `KexAlgorithms` value it finds, so the fix says to edit the existing line, and prints a `grep` to find it.

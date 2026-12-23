@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/admiralhr99/pqprobe/internal/certinfo"
 	"github.com/admiralhr99/pqprobe/internal/check"
@@ -47,6 +48,9 @@ func Probe(ctx context.Context, o Options) *check.Report {
 			rep.Add(check.Result{ID: starttlsID, Title: "STARTTLS upgrade", Status: check.Unknown, Detail: err.Error()})
 			return rep
 		}
+	}
+	if o.Tunnel != "" {
+		rep.StartTLS = o.Tunnel
 	}
 	if o.SNI != "" {
 		rep.Note("SNI override: " + o.SNI)
@@ -129,6 +133,7 @@ func (r *runner) phase2() {
 			r.goHS(kexKey(g), []tls.CurveID{g.curve}, tls.VersionTLS13, tls.VersionTLS13, nil)
 		}
 		r.goHS("rsa", nil, tls.VersionTLS12, tls.VersionTLS12, rsaKexSuites)
+		r.goHS(des3Key, nil, tls.VersionTLS10, tls.VersionTLS12, des3Suites)
 		r.p384Probes(verify)
 		r.rawHS(rawPure768, single(rawtls.GroupMLKEM768), verify)
 		r.legacyHS("v10", rawtls.VersionTLS10)
@@ -203,6 +208,7 @@ func (r *runner) phase3() {
 		r.rawHS(rawHRR, rawtls.Hello{Groups: []uint16{hy, x}, Shares: []uint16{x}}, retry)
 		if r.thorough() {
 			r.rawHS(rawHRRForced, rawtls.Hello{Groups: []uint16{hy}}, retry)
+			r.rawHS(rawEKCheck, ekCheckHello(hy), rawtls.Options{})
 		}
 	}
 	if r.thorough() || r.largeCHSuspected() {
@@ -404,6 +410,9 @@ func assemble(r *runner, rep *check.Report) {
 		}
 		rep.Add(res)
 	}
+	if d3, ran := r.goOut(des3Key); ran {
+		rep.Add(des3Result(d3))
+	}
 
 	negRes, negHybrid := negotiated(neg, accepted)
 	if tls12Only && neg.state == nil {
@@ -461,6 +470,9 @@ func assemble(r *runner, rep *check.Report) {
 		}
 		if ro, ran := r.rawOut(rawHRRForced); ran {
 			rep.Add(hrrForcedResult(hy, ro))
+		}
+		if ro, ran := r.rawOut(rawEKCheck); ran {
+			rep.Add(ekCheckResult(hy, ro))
 		}
 	}
 	if one, ran := r.rawOut(rawP384); ran {
@@ -528,12 +540,16 @@ func assemble(r *runner, rep *check.Report) {
 		// The name check uses the SNI name (or a DNS host). A bare IP target
 		// without --sni is not checked: few certificates list IP addresses, and
 		// the server picked its certificate without a name to go on.
-		chain = certinfo.Analyze(der, certinfo.Options{Verify: !r.quick() || o.Score, Roots: o.Roots, DNSName: o.sni()})
+		dnsName := o.sni()
+		if o.Tunnel != "" {
+			dnsName = "" // a tunnel's certificate names the server, not a host name
+		}
+		chain = certinfo.Analyze(der, certinfo.Options{Verify: !r.quick() || o.Score, Roots: o.Roots, DNSName: dnsName})
 	}
 	var leaf *x509.Certificate
 	if certState != nil {
 		rep.Add(certInfo(certState))
-		rep.Add(chainP256(certState))
+		rep.Add(chainP256(certState, trustAnchor(certState.PeerCertificates, o.Roots, time.Now())))
 		if len(certState.PeerCertificates) > 0 {
 			leaf = certState.PeerCertificates[0]
 		}
@@ -543,7 +559,7 @@ func assemble(r *runner, rep *check.Report) {
 		// TLS-CERT-CHAIN and --score rate, so the other certificate checks
 		// read it too.
 		rep.Add(certInfoCerts(certs))
-		rep.Add(chainP256Certs(certs))
+		rep.Add(chainP256Anchor(certs, trustAnchor(certs, o.Roots, time.Now())))
 		leaf = certs[0]
 	}
 	rep.TLS = tlsFacts(certState, leaf)

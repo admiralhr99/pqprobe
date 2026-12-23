@@ -165,13 +165,14 @@ func Execute(version string) int {
 func (a *app) rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:     "pqprobe",
-		Short:   "Check post-quantum status of TLS, SSH and WireGuard (read-only)",
+		Short:   "Check post-quantum status of TLS, SSH, WireGuard, OpenVPN and IKEv2 (read-only)",
 		Version: a.version,
 		Long: `pqprobe reports whether connections and local configuration use post-quantum
 cryptography. It is read-only: no probe authenticates or sends application data.
-TLS probes end at the handshake, STARTTLS stops at the upgrade, and the SSH
-confirming exchange is dropped before NEWKEYS. WireGuard checks only read
-configuration and interface state.
+TLS probes end at the handshake, STARTTLS stops at the upgrade, the SSH
+confirming exchange is dropped before NEWKEYS, OpenVPN probes stop at the TLS
+handshake inside the control channel, and IKE probes at IKE_SA_INIT. WireGuard
+and OpenVPN configuration checks only read files and interface state.
 
 Exit codes: 0 ok, 1 error, 2 a --fail-on threshold was violated or a --require
 was not met, 3 could not confirm (a target was unknown while a --fail-on gate is
@@ -206,7 +207,7 @@ active, or a --require could not be decided).`,
 		}
 		return nil
 	}
-	root.AddCommand(a.tlsCmd(), a.sshCmd(), a.scanCmd(), a.wgCmd(), a.localCmd(), a.explainCmd(), a.updateCmd())
+	root.AddCommand(a.tlsCmd(), a.sshCmd(), a.scanCmd(), a.wgCmd(), a.openvpnCmd(), a.ikeCmd(), a.localCmd(), a.explainCmd(), a.updateCmd())
 	return root
 }
 
@@ -484,14 +485,16 @@ func (a *app) knownHostsFlag(c *cobra.Command) {
 func (a *app) scanCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "scan [target]...",
-		Short: "Scan TLS, STARTTLS and SSH targets from arguments, a file or an Nmap XML",
+		Short: "Scan TLS, STARTTLS, SSH, OpenVPN and IKE targets from arguments, a file or an Nmap XML",
 		Long: `Scan a mix of targets. A target is host[:port[:service]], [v6]:port[:service] or
-a URL (https://, ssh://, smtp://, imap://, pop3://, ftp://, postgres://, rdp://).
+a URL (https://, ssh://, smtp://, imap://, pop3://, ftp://, postgres://, rdp://,
+openvpn:// (UDP), openvpn+tcp://, ike://).
 
-service is tls, ssh, or a STARTTLS protocol (` + protocolList() + `); the names
-imaps, pop3s, smtps, ftps and ldaps mean TLS from the first byte on their usual
-ports. Without a service the port decides: 22 is ssh; 25, 587, 143, 110, 21,
-5432 and 3389 are their STARTTLS protocol; anything else is TLS.
+service is tls, ssh, openvpn, openvpn-tcp, ike, or a STARTTLS protocol
+(` + protocolList() + `); the names imaps, pop3s, smtps, ftps and ldaps mean
+TLS from the first byte on their usual ports. Without a service the port
+decides: 22 is ssh; 25, 587, 143, 110, 21, 5432 and 3389 are their STARTTLS
+protocol; 1194 is openvpn (UDP); 500 and 4500 are ike; anything else is TLS.
 
 -i reads one target per line, optionally followed by the server name to send as
 SNI (space, tab or comma separated; "#" starts a comment). --nmap reads the XML

@@ -68,6 +68,9 @@ const (
 	// EvidenceReply is a plaintext protocol reply: the capability list or the
 	// refusal a STARTTLS server sent, or its acceptance of the upgrade.
 	EvidenceReply = "server_reply"
+	// EvidenceSASelected is an IKEv2 responder's IKE_SA_INIT response that
+	// selected the transform; the key exchange itself was not completed.
+	EvidenceSASelected = "sa_selected"
 )
 
 // Mode values of Report.Mode: how a TLS server treats clients with and

@@ -235,6 +235,9 @@ func hrrResult(hy uint16, ro rawOutcome) check.Result {
 		res.Status, res.Evidence = check.Info, check.EvidenceKeyShare
 		res.Detail = "the server used the offered x25519 share and never asked for " + hn +
 			": a client that lists the hybrid but sends only an x25519 share stays classical"
+		res.Fix = "If the server is meant to prefer " + hn + " (a higher tuple in its group list), check for CVE-2026-2673: OpenSSL 3.5.0 to 3.5.5 and " +
+			"3.6.0 to 3.6.1 lose the tuple structure of a group list that starts from DEFAULT and then edits it, so they never send the " +
+			"HelloRetryRequest. Upgrade to 3.5.6 or 3.6.2, or write the group list out in full."
 	default:
 		return inconclusive(res, rawText(ro))
 	}

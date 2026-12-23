@@ -78,8 +78,18 @@ type outcome struct {
 	state *tls.ConnectionState
 	err   error
 	// certReq is set when the server sent a CertificateRequest (mutual TLS);
-	// pqprobe answered it with no certificate.
-	certReq bool
+	// pqprobe answered it with no certificate. certReqVersion is the version
+	// the server had selected by then: a TLS 1.2 server that aborts after it
+	// asked for a certificate has still accepted TLS 1.2 and the suite.
+	certReq        bool
+	certReqVersion uint16
+}
+
+// acceptedBeforeCertCheck reports whether a TLS 1.2 handshake failed only
+// after the server selected TLS 1.2 and asked for a client certificate, which
+// pqprobe does not have (OpenVPN servers and other mutual-TLS services).
+func (oc outcome) acceptedBeforeCertCheck() bool {
+	return oc.state == nil && oc.certReq && oc.certReqVersion == tls.VersionTLS12
 }
 
 func handshake(ctx context.Context, o Options, curves []tls.CurveID, minV, maxV uint16) outcome {
@@ -121,7 +131,7 @@ func handshakeOnce(ctx context.Context, o Options, curves []tls.CurveID, minV, m
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
-	certReq := false
+	certReq, certReqVersion := false, uint16(0)
 	cfg := &tls.Config{
 		ServerName:       o.sni(),
 		MinVersion:       minV,
@@ -133,17 +143,17 @@ func handshakeOnce(ctx context.Context, o Options, curves []tls.CurveID, minV, m
 		// Note a CertificateRequest and answer it with no certificate, which is
 		// what crypto/tls sends without this callback. It runs inside
 		// HandshakeContext, on this goroutine.
-		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			certReq = true
+		GetClientCertificate: func(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			certReq, certReqVersion = true, cri.Version
 			return &tls.Certificate{}, nil
 		},
 	}
 	tc := tls.Client(conn, cfg)
 	if err := tc.HandshakeContext(ctx); err != nil {
-		return outcome{err: err, certReq: certReq}
+		return outcome{err: err, certReq: certReq, certReqVersion: certReqVersion}
 	}
 	st := tc.ConnectionState()
-	return outcome{state: &st, certReq: certReq}
+	return outcome{state: &st, certReq: certReq, certReqVersion: certReqVersion}
 }
 
 // rejectAlerts are the TLS alerts a server sends for an unsupported group:
@@ -393,18 +403,27 @@ func refusedTLS12(err error) bool {
 // (TLS 1.3 hybrid) clients get; they describe exposure of legacy clients.
 func tls12Results(t12, rsa outcome, tls13ok bool, oldMax uint16) []check.Result {
 	var out []check.Result
-	t12ok := t12.state != nil
+	t12ok := t12.state != nil || t12.acceptedBeforeCertCheck()
 	if tls13ok && t12ok {
-		out = append(out, check.Result{ID: "TLS-12-ACCEPTED", Title: "TLS 1.2 accepted (classical key exchange only)", Status: check.Info,
-			Detail: "TLS 1.2 has no standardized PQ key exchange, so clients that only speak it get classical key exchange; TLS 1.3 downgrade protection keeps TLS 1.3 clients off it"})
+		r := check.Result{ID: "TLS-12-ACCEPTED", Title: "TLS 1.2 accepted (classical key exchange only)", Status: check.Info,
+			Detail: "TLS 1.2 has no standardized PQ key exchange, so clients that only speak it get classical key exchange; TLS 1.3 downgrade protection keeps TLS 1.3 clients off it"}
+		if t12.state == nil {
+			r.Detail += " (the server selected TLS 1.2 and then asked for a client certificate, which pqprobe does not present)"
+			r.Evidence = check.EvidenceServerHello
+		}
+		out = append(out, r)
 	}
 	res := check.Result{ID: "TLS-12-RSA-KEX", Title: "Static RSA key exchange (no forward secrecy)", Raw: errText(rsa.err)}
 	switch {
-	case rsa.state != nil:
+	case rsa.state != nil || rsa.acceptedBeforeCertCheck():
 		res.Status = check.Warn
 		res.Detail = "server accepted a TLS_RSA_* suite: the session key is encrypted to the server's long-term RSA key, so recorded traffic is exposed if that key is ever recovered"
 		res.Fix = "Remove TLS_RSA_* cipher suites and keep only ECDHE suites for TLS 1.2."
 		res.Evidence = check.EvidenceHandshake
+		if rsa.state == nil {
+			res.Detail += " (the server selected it and then asked for a client certificate, which pqprobe does not present)"
+			res.Evidence = check.EvidenceServerHello
+		}
 	case t12ok && rejected(rsa.err):
 		res.Status, res.Detail, res.Evidence = check.Pass, "TLS 1.2 is accepted but TLS_RSA_* suites are refused", check.EvidenceAlert
 	case !t12ok && oldMax != 0 && oldMax < tls.VersionTLS12:
@@ -420,10 +439,16 @@ func tls12Results(t12, rsa outcome, tls13ok bool, oldMax uint16) []check.Result 
 }
 
 // ChromeP256Date is when Chrome intends to stop trusting ECDSA P-256 CA keys
-// (Google Chrome security blog, 2026-12-03, an announced intent) and when
-// Apple blocks every CA certificate in its root program that has a P-256 key
-// (Apple Root Program Policy v2.1, section 1.7.1, published 2026-12-10).
+// (Google Chrome security blog, 2026-12-03, an announced intent), when Apple
+// blocks every CA certificate in its root program that has a P-256 key (Apple
+// Root Program Policy v2.1, section 1.7.1, published 2026-12-10), and when
+// Microsoft Edge and WebView2 plan to stop trusting site certificates that
+// chain to a P-256 CA key (Microsoft Edge blog, 2026-12-04).
 const ChromeP256Date = "2027-03-15"
+
+// WindowsP256RootDate is when Windows removes trust in ECDSA P-256 root
+// certificates (Microsoft Trusted Root Program, announced 2026-12-04).
+const WindowsP256RootDate = "2027-02-23"
 
 // Apple Root Program Policy v2.1 section 1.7.1: from 2026-12-10 a CA must not
 // sign a subordinate CA certificate that has a P-256 key, and from 2027-01-15
@@ -464,22 +489,27 @@ func issuerOf(c *x509.Certificate, chain []*x509.Certificate) *x509.Certificate 
 	return nil
 }
 
-// chainP256 flags CA certificates in the served chain whose key is ECDSA P-256,
+// chainP256 flags CA certificates in the chain whose key is ECDSA P-256,
 // and the two Apple v2.1 rules a served chain can show broken: a P-256 CA
 // certificate signed on or after AppleP256SubCADate, and a leaf signed by a
 // P-256 key on or after AppleP256SubscriberDate. Certificate dates are the
 // NotBefore the CA wrote, which stands in for the signing date. Roots are
-// normally not served, so they are rarely seen here. It is advisory and never
-// changes the posture.
-func chainP256(st *tls.ConnectionState) check.Result {
-	return chainP256Certs(st.PeerCertificates)
+// normally not served; anchor is the root the chain verifies to in the trust
+// store (see trustAnchor), or nil. It is advisory and never changes the posture.
+func chainP256(st *tls.ConnectionState, anchor *x509.Certificate) check.Result {
+	return chainP256Anchor(st.PeerCertificates, anchor)
 }
 
-// chainP256Certs is chainP256 for a parsed chain, leaf first.
-func chainP256Certs(chain []*x509.Certificate) check.Result {
-	res := check.Result{ID: "TLS-CHAIN-P256-CA", Title: "ECDSA P-256 CA keys in the served chain (Apple and Chrome distrust from " + ChromeP256Date + ")"}
+// p256Title names the dates the check is about.
+const p256Title = "ECDSA P-256 CA keys in the chain (Windows drops P-256 roots " + WindowsP256RootDate +
+	"; Apple, Chrome and Edge distrust P-256 CA keys " + ChromeP256Date + ")"
+
+// chainP256Anchor is chainP256 for a parsed chain and the root it verifies to.
+func chainP256Anchor(chain []*x509.Certificate, anchor *x509.Certificate) check.Result {
+	res := check.Result{ID: "TLS-CHAIN-P256-CA", Title: p256Title}
 	var hits, violations []string
 	cas := 0
+	rootP256 := false
 	for i, c := range chain {
 		if i == 0 || !c.IsCA {
 			continue
@@ -490,10 +520,15 @@ func chainP256Certs(chain []*x509.Certificate) check.Result {
 		}
 		hits = append(hits, certName(c))
 		selfSigned := bytes.Equal(c.RawSubject, c.RawIssuer)
+		rootP256 = rootP256 || selfSigned
 		if !selfSigned && !c.NotBefore.Before(appleP256SubCACutoff) {
 			violations = append(violations, fmt.Sprintf("the P-256 subordinate CA %s was signed on %s, after Apple's %s ban on signing P-256 subordinate CAs",
 				certName(c), c.NotBefore.UTC().Format("2006-01-02"), AppleP256SubCADate))
 		}
+	}
+	if anchor != nil && isP256(anchor) {
+		hits = append(hits, certName(anchor)+" (the root, from the trust store)")
+		rootP256 = true
 	}
 	if len(chain) > 1 {
 		if iss := issuerOf(chain[0], chain); iss != nil && isP256(iss) && !chain[0].NotBefore.Before(appleP256SubscriberCutoff) {
@@ -505,20 +540,72 @@ func chainP256Certs(chain []*x509.Certificate) check.Result {
 	case len(hits) > 0:
 		res.Status = check.Warn
 		res.Detail = "CA certificate(s) with an ECDSA P-256 key: " + strings.Join(hits, "; ") +
-			". Apple blocks P-256 CA certificates on " + ChromeP256Date + " (Root Program Policy v2.1), and Chrome intends to stop trusting P-256 CA keys the same day"
+			". Apple blocks P-256 CA certificates on " + ChromeP256Date + " (Root Program Policy v2.1), Chrome intends to stop trusting P-256 CA keys the same day, " +
+			"and Edge and WebView2 plan to stop trusting chains with a P-256 CA key by then"
+		if rootP256 {
+			res.Detail += "; Windows removes trust in P-256 root certificates on " + WindowsP256RootDate
+		}
 		if len(violations) > 0 {
 			res.Detail += "; Apple policy violation: " + strings.Join(violations, "; ")
 		}
-		res.Fix = "Get a certificate from a chain without ECDSA P-256 CA keys (P-384 or RSA 3072+) before " + ChromeP256Date +
-			"; from " + AppleP256SubscriberDate + " a P-256 CA may no longer sign subscriber certificates under Apple's policy."
-	case cas == 0:
+		res.Fix = "Get a certificate from a chain without ECDSA P-256 CA keys, the root included (P-384 or RSA 3072+), before " + ChromeP256Date +
+			" (" + WindowsP256RootDate + " for a P-256 root on Windows); from " + AppleP256SubscriberDate +
+			" a P-256 CA may no longer sign subscriber certificates under Apple's policy. A private PKI is outside the browser root programs, " +
+			"but the same keys fall under CNSA 1.0 and NIST IR 8547."
+	case cas == 0 && anchor == nil:
 		res.Status = check.Info
-		res.Detail = "no CA certificates were served (leaf only, or self-signed); the issuing chain cannot be inspected"
+		res.Detail = "no CA certificates were served (leaf only, or self-signed) and the chain does not verify to a root in the trust store; the issuing chain cannot be inspected"
+	case anchor != nil:
+		res.Status = check.Info
+		res.Detail = "no CA key in the chain uses P-256, the root (" + certName(anchor) + ", from the trust store) included"
 	default:
 		res.Status = check.Info
-		res.Detail = "no served CA certificate uses P-256; the root is usually not sent, so it cannot be checked from here"
+		res.Detail = "no served CA certificate uses P-256; the root was not sent and the chain does not verify to the trust store, so the root cannot be checked from here"
 	}
 	return res
+}
+
+// trustAnchor returns the root a served chain verifies to: from roots, or the
+// system trust store when roots is nil. It is nil when a served certificate is
+// already a root (chainP256 reads it from the chain), when the chain does not
+// verify, or when its verified paths end at different roots (a cross-signed
+// chain: which root a client uses then depends on the client).
+func trustAnchor(chain []*x509.Certificate, roots *x509.CertPool, now time.Time) *x509.Certificate {
+	if len(chain) == 0 {
+		return nil
+	}
+	for _, c := range chain[1:] {
+		if c.IsCA && bytes.Equal(c.RawSubject, c.RawIssuer) {
+			return nil
+		}
+	}
+	if roots == nil {
+		var err error
+		if roots, err = x509.SystemCertPool(); err != nil {
+			return nil
+		}
+	}
+	inter := x509.NewCertPool()
+	for _, c := range chain[1:] {
+		inter.AddCert(c)
+	}
+	paths, err := chain[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter, CurrentTime: now,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+	if err != nil || len(paths) == 0 {
+		return nil
+	}
+	var anchor *x509.Certificate
+	for _, p := range paths {
+		root := p[len(p)-1]
+		if anchor != nil && !anchor.Equal(root) {
+			return nil
+		}
+		anchor = root
+	}
+	if anchor.Equal(chain[0]) {
+		return nil
+	}
+	return anchor
 }
 
 // Control probes a known hybrid-capable endpoint. A failing control means the
@@ -559,7 +646,7 @@ func ApplyControlFailure(r *check.Report, cause error) {
 			demote(res)
 		case res.Status == check.Pass && (res.ID == "TLS-10-ACCEPTED" || res.ID == "TLS-11-ACCEPTED" || res.ID == "TLS-SSL3-ACCEPTED"):
 			demote(res)
-		case res.Status == check.Pass && res.ID == "TLS-12-RSA-KEX" && res.Evidence == check.EvidenceAlert:
+		case res.Status == check.Pass && (res.ID == "TLS-12-RSA-KEX" || res.ID == "TLS-3DES") && res.Evidence == check.EvidenceAlert:
 			demote(res)
 		}
 	}

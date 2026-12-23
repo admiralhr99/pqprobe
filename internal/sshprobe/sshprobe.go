@@ -303,6 +303,7 @@ func Analyze(rep *check.Report, banner string, ki *KexInit) {
 		st, detail = check.Info, "kex-strict advertised"
 	}
 	rep.Add(check.Result{ID: "SSH-KEX-STRICT", Title: "Strict KEX (Terrapin mitigation)", Status: st, Detail: detail})
+	rep.Add(legacyResult(ki))
 	defer rep.SetEvidence(check.EvidenceAdvertised)
 
 	cnsa := false

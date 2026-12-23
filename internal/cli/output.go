@@ -31,7 +31,7 @@ type Summary struct {
 
 // requireIDs are the result IDs of the --require gates. The exit code, the
 // summaries and the HTML report all read this list.
-var requireIDs = []string{"TLS-REQUIRE", "SSH-REQUIRE"}
+var requireIDs = []string{"TLS-REQUIRE", "SSH-REQUIRE", "IKE-REQUIRE"}
 
 // RequireSummary counts the --require verdicts of a scan (requireIDs).
 type RequireSummary struct {

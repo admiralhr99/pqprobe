@@ -75,6 +75,20 @@ func nmapService(name, tunnel string) (string, bool) {
 		return string(starttls.Postgres), true
 	case "ms-wbt-server", "rdp": // Nmap's name for RDP
 		return string(starttls.RDP), true
+	case "openvpn":
+		return ServiceOpenVPNTCP, true
+	}
+	return "", false
+}
+
+// nmapUDPService maps an open UDP port's Nmap service name to the UDP
+// services pqprobe probes: OpenVPN and IKE (Nmap calls IKE isakmp).
+func nmapUDPService(name string) (string, bool) {
+	switch strings.ToLower(name) {
+	case "openvpn":
+		return ServiceOpenVPN, true
+	case "isakmp", "ipsec-nat-t", "nat-t-ike":
+		return ServiceIKE, true
 	}
 	return "", false
 }
@@ -166,7 +180,22 @@ func (res *NmapResult) addHost(h *nmapHost) {
 		label = name
 	}
 	for _, p := range h.Ports {
-		if p.Protocol != "tcp" || p.State.State != "open" || p.ID < 1 || p.ID > 65535 {
+		if p.State.State != "open" || p.ID < 1 || p.ID > 65535 {
+			continue
+		}
+		if p.Protocol == "udp" {
+			// UDP ports become targets only for the services pqprobe probes
+			// over UDP; the rest of a UDP scan is not listed as skipped.
+			if svc, ok := nmapUDPService(p.Service.Name); ok {
+				t := Target{Host: addr, Port: p.ID, Service: svc}
+				if name != "" {
+					t.Host, t.IP = name, addr
+				}
+				res.Targets = append(res.Targets, t)
+			}
+			continue
+		}
+		if p.Protocol != "tcp" {
 			continue
 		}
 		res.Open++

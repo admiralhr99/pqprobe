@@ -16,6 +16,7 @@ import (
 	"github.com/admiralhr99/pqprobe/internal/check"
 	"github.com/admiralhr99/pqprobe/internal/dial"
 	"github.com/admiralhr99/pqprobe/internal/input"
+	"github.com/admiralhr99/pqprobe/internal/openvpn"
 	"github.com/admiralhr99/pqprobe/internal/sshprobe"
 	"github.com/admiralhr99/pqprobe/internal/starttls"
 	"github.com/admiralhr99/pqprobe/internal/tlsprobe"
@@ -366,8 +367,13 @@ func (a *app) probeSSH(ctx context.Context, d dial.ContextDialer, t input.Target
 
 // probeTarget runs the probe that fits the service of the target.
 func (a *app) probeTarget(ctx context.Context, d dial.ContextDialer, t input.Target) *check.Report {
-	if t.Service == input.ServiceSSH {
+	switch t.Service {
+	case input.ServiceSSH:
 		return a.probeSSH(ctx, d, t)
+	case input.ServiceOpenVPN, input.ServiceOpenVPNTCP:
+		return a.probeOpenVPN(ctx, d, t, openvpn.Wrap{}, nil)
+	case input.ServiceIKE:
+		return a.probeIKE(ctx, t)
 	}
 	return a.probeTLS(ctx, d, t)
 }
@@ -434,8 +440,11 @@ func (a *app) run(ctx context.Context, ts []input.Target) error {
 		if r == nil {
 			continue
 		}
+		addNISTNote(r)
 		all = append(all, r)
-		if ts[i].Service != input.ServiceSSH {
+		// The control endpoint checks the network path TLS takes; an
+		// OpenVPN control channel or an IKE exchange does not take it.
+		if s := ts[i].Service; s != input.ServiceSSH && s != input.ServiceIKE && s != input.ServiceOpenVPN && s != input.ServiceOpenVPNTCP {
 			tlsReps = append(tlsReps, r)
 		}
 	}
@@ -448,4 +457,15 @@ func (a *app) run(ctx context.Context, ts []input.Target) error {
 	}
 	a.reports = append(a.reports, all...)
 	return a.emit()
+}
+
+// nistNote is added to a network report whose key exchange is classical.
+const nistNote = "NIST IR 8547 (October 2026): classical key establishment is deprecated after 2030 and disallowed after 2035; " +
+	"high-impact federal systems must move by 2030-12-31"
+
+// addNISTNote dates a classical posture with NIST's transition timeline.
+func addNISTNote(r *check.Report) {
+	if r.Posture == check.PostureClassical && (r.Service == "tls" || r.Service == "ssh" || r.Service == "ike") {
+		r.Note(nistNote)
+	}
 }
