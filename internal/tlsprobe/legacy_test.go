@@ -37,6 +37,14 @@ func TestTLS12AcceptedBeforeClientCertCheck(t *testing.T) {
 	if res := r.Find("TLS-12-ACCEPTED"); res == nil || res.Evidence != check.EvidenceServerHello || !strings.Contains(res.Detail, "client certificate") {
 		t.Fatalf("TLS-12-ACCEPTED: %+v", res)
 	}
+	for _, v := range []uint16{tls.VersionTLS10, tls.VersionTLS11, tls.VersionTLS12} {
+		if !(outcome{certReq: true, certReqVersion: v}).acceptedBeforeCertCheck() {
+			t.Errorf("version 0x%04x should count as accepted before cert check", v)
+		}
+	}
+	if (outcome{certReq: true, certReqVersion: tls.VersionTLS13}).acceptedBeforeCertCheck() {
+		t.Error("TLS 1.3 cert request must not count as pre-TLS-1.3 acceptedBeforeCertCheck")
+	}
 }
 
 func TestEKCheckResult(t *testing.T) {
@@ -62,5 +70,21 @@ func TestEKCheckResult(t *testing.T) {
 	rep := Probe(context.Background(), Options{Host: "127.0.0.1", Port: port, Timeout: 3 * time.Second, Dialer: &net.Dialer{}, Profile: ProfileThorough})
 	if res := rep.Find("TLS-MLKEM-EKCHECK"); res == nil || res.Status != check.Pass {
 		t.Fatalf("thorough probe of a Go server: %+v", res)
+	}
+}
+
+// A mutual-TLS server that only speaks TLS 1.0 or 1.1 and accepts 3DES
+// selects it before asking for a client certificate: that is acceptance,
+// not a refusal.
+func TestProbe3DESOnTLS11WithClientCert(t *testing.T) {
+	port := startServer(t, &tls.Config{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11,
+		CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA}, ClientAuth: tls.RequireAnyClientCert})
+	o := Options{Host: "127.0.0.1", Port: port, Timeout: 3 * time.Second, Dialer: &net.Dialer{}}
+	oc := handshakeSuites(context.Background(), o, nil, tls.VersionTLS10, tls.VersionTLS12, des3Suites)
+	if oc.state != nil || !oc.certReq || oc.certReqVersion != tls.VersionTLS11 {
+		t.Fatalf("want a TLS 1.1 certificate request and an abort: %+v", oc)
+	}
+	if res := des3Result(oc); res.Status != check.Warn || res.Evidence != check.EvidenceServerHello {
+		t.Fatalf("TLS-3DES: %+v", res)
 	}
 }

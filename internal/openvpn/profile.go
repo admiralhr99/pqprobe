@@ -220,12 +220,12 @@ type Remote struct {
 func (p *Profile) Remotes() []Remote {
 	defPort, defProto := 1194, "udp"
 	if d := p.Last("port"); d != nil && len(d.Args) > 0 {
-		if n, err := strconv.Atoi(d.Args[0]); err == nil {
+		if n, err := strconv.Atoi(d.Args[0]); err == nil && n > 0 && n < 65536 {
 			defPort = n
 		}
 	}
 	if d := p.Last("rport"); d != nil && len(d.Args) > 0 {
-		if n, err := strconv.Atoi(d.Args[0]); err == nil {
+		if n, err := strconv.Atoi(d.Args[0]); err == nil && n > 0 && n < 65536 {
 			defPort = n
 		}
 	}

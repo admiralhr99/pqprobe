@@ -107,6 +107,9 @@ pqprobe scan openvpn://vpn.example.com (UDP 1194) or openvpn+tcp://...`,
   pqprobe openvpn /etc/openvpn/server/server.conf`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if a.o.require != "" && !live {
+				return fmt.Errorf("--require gates what a server negotiates: use it with --live (a config audit alone cannot meet it)")
+			}
 			var d dial.ContextDialer
 			if live {
 				var err error
@@ -159,6 +162,7 @@ func (a *app) liveOpenVPN(ctx context.Context, d dial.ContextDialer, path string
 		rep.StartTLS = "openvpn"
 		rep.Add(check.Result{ID: "OVPN-SESSION", Title: "OpenVPN control channel", Status: check.Unknown,
 			Detail: "the file names no remote (a server configuration?): probe a server with pqprobe scan openvpn://host:port or openvpn+tcp://host:port"})
+		a.unconfirmedRequire(rep, "the profile names no remote")
 		return []*check.Report{rep}
 	}
 	w, err := p.ClientWrap()
@@ -167,6 +171,7 @@ func (a *app) liveOpenVPN(ctx context.Context, d dial.ContextDialer, path string
 		rep.StartTLS = "openvpn"
 		rep.Add(check.Result{ID: "OVPN-SESSION", Title: "OpenVPN control channel", Status: check.Unknown,
 			Detail: "the profile's control-channel key cannot be used: " + safetext.Clean(err.Error(), 160)})
+		a.unconfirmedRequire(rep, "the profile's control-channel key cannot be used")
 		return []*check.Report{rep}
 	}
 	roots := p.CAPool()
@@ -195,4 +200,19 @@ func (a *app) liveOpenVPN(ctx context.Context, d dial.ContextDialer, path string
 		out = append(out, rep)
 	}
 	return out
+}
+
+// unconfirmedRequire adds an unknown TLS-REQUIRE to a report that could not
+// be probed, so --require exits 3 instead of passing silently. The titles are
+// the ones tlsprobe uses.
+func (a *app) unconfirmedRequire(rep *check.Report, why string) {
+	req := a.requirement()
+	if req == "" {
+		return
+	}
+	title := "Required mode: " + req
+	if req == tlsprobe.RequireCNSA2 {
+		title = "Required: CNSA 2.0 (transitional)"
+	}
+	rep.Add(check.Result{ID: "TLS-REQUIRE", Title: title, Status: check.Unknown, Detail: "--require cannot be confirmed: " + why})
 }

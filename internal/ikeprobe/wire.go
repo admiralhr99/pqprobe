@@ -321,6 +321,9 @@ func parseSA(b []byte) (*proposal, error) {
 	}
 	p := &proposal{num: b[4]}
 	spi := int(b[6])
+	if 8+spi > l {
+		return nil, errors.New("bad proposal SPI size")
+	}
 	n := int(b[7])
 	t := b[8+spi : l]
 	for i := 0; i < n; i++ {

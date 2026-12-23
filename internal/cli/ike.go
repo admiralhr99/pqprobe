@@ -20,6 +20,10 @@ func (a *app) probeIKE(ctx context.Context, t input.Target) *check.Report {
 		rep := check.New("ike", t.String())
 		rep.Add(check.Result{ID: "IKE-SA-INIT", Title: "IKEv2 responder", Status: check.Unknown,
 			Detail: "not probed: IKE runs over UDP, which the configured SOCKS5 proxy (--socks5 or ALL_PROXY) cannot carry"})
+		if req := a.requirement(); req != "" {
+			rep.Add(check.Result{ID: "IKE-REQUIRE", Title: "Required: " + req, Status: check.Unknown,
+				Detail: "--require cannot be confirmed: IKE over UDP cannot run through the configured SOCKS5 proxy"})
+		}
 		return rep
 	}
 	a.log.Debug().Str("host", t.Host).Int("port", t.Port).Str("ip", t.IP).Msg("ike probe")

@@ -206,3 +206,19 @@ func TestParseGroups(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestRemotesIgnoreOutOfRangePorts(t *testing.T) {
+	for _, src := range []string{"remote a\nport 99999\n", "remote a\nport 0\n", "remote a\nrport -5\n", "remote a\nport x\n"} {
+		p, err := ParseProfile(strings.NewReader(src), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rs := p.Remotes(); len(rs) != 1 || rs[0].Port != 1194 {
+			t.Errorf("%q: %+v", src, rs)
+		}
+	}
+	p, _ := ParseProfile(strings.NewReader("remote a\nport 443\nrport 8443\n"), "")
+	if rs := p.Remotes(); rs[0].Port != 8443 {
+		t.Errorf("rport should win: %+v", rs)
+	}
+}
