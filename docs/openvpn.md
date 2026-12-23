@@ -43,4 +43,4 @@ What to expect from a live report:
 
 ## Checked against
 
-OpenVPN 2.6.19 (Ubuntu 24.04) on loopback in all six control-channel modes (plain, `tls-auth`, `tls-crypt` and `tls-crypt-v2` over UDP; plain and `tls-crypt` over TCP): linked against OpenSSL 3.0.13 it negotiates `X25519`, and the same binary run against OpenSSL 3.5.4 negotiates `X25519MLKEM768` in every mode. CI runs the first set on every push ([development.md](development.md)); `internal/openvpn/testdata/lab.sh` sets it up.
+OpenVPN 2.6.19 (Ubuntu 24.04) on loopback in all six control-channel modes (plain, `tls-auth`, `tls-crypt` and `tls-crypt-v2` over UDP; plain and `tls-crypt` over TCP): linked against OpenSSL 3.0.13 it negotiates `X25519`, and the same binary run against OpenSSL 3.5.4 negotiates `X25519MLKEM768` in every mode. CI runs all six modes on every push with Ubuntu 26.04's OpenVPN 2.7.0 (OpenSSL 3.5), which negotiates `X25519MLKEM768` in each ([development.md](development.md)); `internal/openvpn/testdata/lab.sh` sets it up.

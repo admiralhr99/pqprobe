@@ -141,9 +141,11 @@ jobs:
           fi
           grep -cE '^--- PASS' starttls-oracle.log
 
-  # VPN interoperability on loopback: OpenVPN 2.6 servers in every
-  # control-channel mode (plain, tls-auth, tls-crypt, tls-crypt-v2; UDP and
-  # TCP) and Ubuntu's strongSwan 5.9, which has no ML-KEM: classical-only.
+  # VPN interoperability on loopback with the runner's own packages: OpenVPN
+  # servers in every control-channel mode (plain, tls-auth, tls-crypt,
+  # tls-crypt-v2; UDP and TCP) must negotiate X25519MLKEM768, and strongSwan
+  # gets ML-KEM proposals when it lists ML-KEM (expected: hybrid-preferred),
+  # classical ones otherwise (expected: classical-only).
   vpn-interop:
     runs-on: ubuntu-latest
     steps:
@@ -158,12 +160,22 @@ jobs:
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openvpn strongswan-swanctl charon-systemd
-          sudo tee /etc/swanctl/conf.d/pqprobe.conf >/dev/null <<'EOF'
+          openvpn --version | head -n 2 || true
+          sudo systemctl restart strongswan  # --list-algs asks the running daemon
+          sleep 1
+          if sudo swanctl --list-algs | grep -iE 'ml_?kem'; then
+            proposals="aes256gcm16-prfsha384-x25519-ke1_mlkem768, aes256gcm16-prfsha256-x25519"
+            echo "PQPROBE_IKE_MODE=hybrid-preferred" >> "$GITHUB_ENV"
+          else
+            proposals="aes256gcm16-prfsha256-x25519, aes256-sha256-ecp256"
+            echo "PQPROBE_IKE_MODE=classical-only" >> "$GITHUB_ENV"
+          fi
+          sudo tee /etc/swanctl/conf.d/pqprobe.conf >/dev/null <<EOF
           connections {
             pqprobe {
               version = 2
               local_addrs = 127.0.0.1
-              proposals = aes256gcm16-prfsha256-x25519, aes256-sha256-ecp256
+              proposals = ${proposals}
               local {
                 auth = psk
                 id = srv
@@ -190,10 +202,11 @@ jobs:
       - name: VPN oracle tests
         env:
           PQPROBE_IKE: 127.0.0.1:500
-          PQPROBE_IKE_MODE: classical-only
+          PQPROBE_OPENVPN_GROUP: X25519MLKEM768
         run: |
           set -o pipefail
           export PQPROBE_OPENVPN_LAB="$RUNNER_TEMP/ovpnlab"
+          echo "expecting IKE mode $PQPROBE_IKE_MODE"
           go test -count=1 -v -run 'TestLabServers|TestIKEOracle' ./internal/openvpn/... ./internal/ikeprobe/... | tee vpn-oracle.log
           if grep -E '^--- SKIP' vpn-oracle.log; then
             echo "a top-level VPN oracle test was skipped" >&2
